@@ -60,228 +60,308 @@ int main(void) {
 
 enum {
     CCO_STATE_INIT = 0,
-    CCO_STATE_CLEANUP = -1, // [deprecated]
-    CCO_STATE_DONE = -2,
+    CCO_STATE_DONE = -1,
+    CCO_STATE_DROP = -2,
 };
-typedef enum {
+enum cco_status {
     CCO_DONE = 0,
-    CCO_YIELD_FINAL = 1<<27,
-    CCO_YIELD = 1<<28,
-    CCO_AWAIT = 1<<29,
-    CCO_NOOP = 1<<30,
-} cco_result;
+    CCO_YIELD = 1<<12,
+    CCO_SUSPEND = 1<<13,
+    CCO_AWAIT = 1<<14,
+};
+#define CCO_CANCEL (1U<<30)
 
 typedef struct {
-    int state;
-} cco_base, cco_state; // [deprecated] cco_state
-#define cco base       // [deprecated] cco
+    int launch_count;
+    int await_count;
+} cco_group; // waitgroup
 
-#define cco_initial(co) ((co)->base.state == CCO_STATE_INIT)
-#define cco_suspended(co) ((co)->base.state > CCO_STATE_INIT)
-#define cco_done(co) ((co)->base.state == CCO_STATE_DONE)
-#define cco_active(co) ((co)->base.state != CCO_STATE_DONE)
+typedef struct {
+    struct cco_state {
+        int32_t pos:24;
+        bool drop;
+        struct cco_fiber* fb;
+        cco_group* wg;
+    } state;
+} cco_base;
+
+#define cco_is_initial(co) ((co)->base.state.pos == CCO_STATE_INIT)
+#define cco_is_done(co) ((co)->base.state.pos == CCO_STATE_DONE)
+#define cco_is_active(co) ((co)->base.state.pos != CCO_STATE_DONE)
 
 #if defined STC_HAS_TYPEOF && STC_HAS_TYPEOF
     #define _cco_validate_task_struct(co) \
-    c_static_assert(/* error: co->base not first member in task struct */ \
-                    sizeof((co)->base) == sizeof(cco_base) || \
-                    offsetof(__typeof__(*(co)), base) == 0)
+        c_static_assert(/* error: co->base not first member in task struct */ \
+                        sizeof((co)->base) == sizeof(cco_base) || \
+                        offsetof(__typeof__(*(co)), base) == 0)
 #else
     #define _cco_validate_task_struct(co) (void)0
 #endif
 
 #define cco_async(co) \
-    for (int *_state = (_cco_validate_task_struct(co), &(co)->base.state) \
-           ; *_state != CCO_STATE_DONE ; *_state = CCO_STATE_DONE) \
-        _resume: switch (*_state) case CCO_STATE_INIT: // thanks, @liigo!
+    if (0) goto _resume; \
+    else for (struct cco_state *_state = (_cco_validate_task_struct(co), &(co)->base.state) \
+              ; _state->pos != CCO_STATE_DONE \
+              ; _state->pos = CCO_STATE_DONE, \
+                (void)(sizeof((co)->base) > sizeof(cco_base) && _state->wg ? --_state->wg->launch_count : 0)) \
+        _resume: switch (_state->pos) case CCO_STATE_INIT: // thanks, @liigo!
 
-#define cco_routine(co) cco_async(co) // [deprecated] cco_routine
+#define cco_drop /* label */ \
+    _state->drop = true; /* FALLTHRU */ \
+    case CCO_STATE_DROP
+#define cco_cleanup [fix: use cco_drop:]
+#define cco_finally [fix: use cco_drop:]
+#define cco_routine [fix: use cco_async]
 
-/* Throw an error "exception"; can be catched up in the cco_await_task call tree */
-#define cco_throw_error(error_code, fiber) \
-    do {cco_fiber* _fb = fiber; \
-        _fb->error = error_code; \
-        _fb->error_line = __LINE__; \
-        cco_return; \
+#define cco_stop(co) \
+    do { \
+        struct cco_state* _s = &(co)->base.state; \
+        if (!_s->drop) { _s->pos = CCO_STATE_DROP; _s->drop = true; } \
     } while (0)
 
-#define cco_recover_error(fiber) \
-    do {cco_fiber* _fb = fiber; \
-        c_assert(_fb->task->base.state == CCO_STATE_DONE); \
-        _fb->task->base.state = _fb->recover_state; \
-        _fb->error = 0; \
-        goto _resume; \
+#define cco_reset_state(co) \
+    do { \
+        struct cco_state* _s = &(co)->base.state; \
+        _s->pos = CCO_STATE_INIT, _s->drop = false; \
     } while (0)
-
-#define cco_cleanup /* [deprecated] */ \
-    *_state = CCO_STATE_CLEANUP; /* FALLTHRU */ \
-    case CCO_STATE_CLEANUP
-#define cco_finally cco_cleanup // [deprecated]
 
 #define cco_return \
     do { \
-        *_state = *_state >= CCO_STATE_INIT ? CCO_STATE_CLEANUP : CCO_STATE_DONE; \
+        _state->pos = (_state->drop ? CCO_STATE_DONE : CCO_STATE_DROP); \
+        _state->drop = true; \
         goto _resume; \
     } while (0)
 
-#define cco_yield cco_yield_v(CCO_YIELD)
-#define cco_yield_v(value) \
+#define cco_exit() \
     do { \
-        *_state = __LINE__; return value; goto _resume; \
+        _state->pos = CCO_STATE_DONE; \
+        goto _resume; \
+    } while (0)
+
+#define cco_yield_v(status) \
+    do { \
+        _state->pos = __LINE__; return status; \
         case __LINE__:; \
     } while (0)
 
-#define cco_yield_final cco_yield_final_v(CCO_YIELD)
-#define cco_yield_final_v(value) \
-    do { \
-        *_state = *_state >= CCO_STATE_INIT ? CCO_STATE_CLEANUP : CCO_STATE_DONE; \
-        return value; \
-    } while (0)
+#define cco_yield \
+    cco_yield_v(CCO_YIELD)
+
+#define cco_suspend \
+    cco_yield_v(CCO_SUSPEND)
 
 #define cco_await(until) \
     do { \
-        *_state = __LINE__; /* FALLTHRU */ \
-        case __LINE__: if (!(until)) {return CCO_AWAIT; goto _resume;} \
+        _state->pos = __LINE__; /* FALLTHRU */ \
+        case __LINE__: if (!(until)) return CCO_AWAIT; \
     } while (0)
 
-/* cco_await_coroutine(): assumes coroutine returns a cco_result value (int) */
+/* cco_await_coroutine(): assumes coroutine returns a status value (int) */
 #define cco_await_coroutine(...) c_MACRO_OVERLOAD(cco_await_coroutine, __VA_ARGS__)
 #define cco_await_coroutine_1(corocall) cco_await_coroutine_2(corocall, CCO_DONE)
 #define cco_await_coroutine_2(corocall, awaitbits) \
     do { \
-        *_state = __LINE__; /* FALLTHRU */ \
+        _state->pos = __LINE__; /* FALLTHRU */ \
         case __LINE__: { \
             int _res = corocall; \
-            if (_res & ~(awaitbits)) { return _res; goto _resume; } \
+            if (_res & ~(awaitbits)) return _res; \
         } \
     } while (0)
 
-/* cco_run_coroutine(): assumes coroutine returns a cco_result value (int) */
+/* cco_run_coroutine(): assumes coroutine returns a status value (int) */
 #define cco_run_coroutine(corocall) \
     while ((1 ? (corocall) : -1) != CCO_DONE)
-
-#define cco_stop(co) \
-    do { \
-        int* _st = &(co)->base.state; \
-        *_st = *_st >= CCO_STATE_INIT ? CCO_STATE_CLEANUP : CCO_STATE_DONE; \
-    } while (0)
-
-#define cco_reset_state(co) \
-    (void)((co)->base.state = CCO_STATE_INIT)
 
 
 /*
  * Tasks and Fibers
  */
+struct cco_error {
+    int32_t code, line;
+    const char* file;
+};
 
 typedef struct cco_fiber {
     struct cco_task* task;
     void* env;
     struct cco_task* parent_task;
     struct cco_fiber* next;
-    int recover_state, awaitbits, result;
-    int error, error_line;
-    cco_base base;
-} cco_fiber, cco_runtime; // [deprecated] cco_runtime
+    struct cco_state recover_state;
+    struct cco_error err;
+    int awaitbits, status;
+    cco_base base; /* is a coroutine object itself */
+} cco_fiber;
 
 /* Define a Task struct */
 #define cco_task_struct(Task) \
     struct Task; \
     typedef struct { \
-        int (*func)(struct Task*, cco_fiber*); \
-        int state, awaitbits; \
+        int (*func)(struct Task*); \
+        int awaitbits; \
+        struct cco_state state; \
         struct cco_task* parent_task; \
-    } Task##_base, Task##_state; /* [deprecated] Task##_state */ \
+    } Task##_base; \
     struct Task
 
 /* Base cco_task type */
 cco_task_struct(cco_task) { cco_task_base base; };
 typedef struct cco_task cco_task;
 
+#define cco_env(Tp) ((Tp)_state->fb->env)
+#define cco_err() (&_state->fb->err)
+#define cco_status() (_state->fb->status + 0)
+#define cco_fb(task) ((task)->base.state.fb + 0)
+
 #define cco_cast_task(...) \
-    ((cco_task *)(__VA_ARGS__) + (1 ? 0 : sizeof((__VA_ARGS__)->base.func(__VA_ARGS__, (cco_fiber*)0))))
+    ((void)sizeof((__VA_ARGS__)->base.func(__VA_ARGS__)), (cco_task *)(__VA_ARGS__))
 
-#define cco_resume_task(task, fiber) \
-    _cco_resume_task(cco_cast_task(task), fiber)
+/* Return with error and unwind await stack; must be recovered in cco_drop section */
+#define cco_throw(error_code) \
+    do { \
+        cco_fiber* _fb = _state->fb; \
+        _fb->err.code = error_code; \
+        _fb->err.line = __LINE__; \
+        _fb->err.file = __FILE__; \
+        cco_return; \
+    } while (0)
 
-/* Stop and immediate cleanup */
-#define cco_cancel_task(task, fiber) \
-    _cco_cancel_task(cco_cast_task(task), fiber)
+#define cco_cancel_fiber(a_fiber) \
+    do { \
+        cco_fiber* _fb1 = a_fiber; \
+        _fb1->err.code = CCO_CANCEL; \
+        _fb1->err.line = __LINE__; \
+        _fb1->err.file = __FILE__; \
+        cco_stop(_fb1->task); \
+    } while (0)
 
-static inline int _cco_resume_task(cco_task* task, cco_fiber* fiber)
-    { return task->base.func(task, fiber); }
-static inline int _cco_cancel_task(cco_task* task, cco_fiber* fiber)
-    { cco_stop(task); return task->base.func(task, fiber); }
+/* Cancel job/task and unwind await stack; MAY be stopped (recovered) in cco_drop section */
+/* Equals cco_throw(CCO_CANCEL) if a_task is in current fiber. */
+#define cco_cancel(a_task) \
+    do { \
+        cco_fiber* _fb2 = cco_cast_task(a_task)->base.state.fb; \
+        cco_cancel_fiber(_fb2); \
+        if (_fb2 == _state->fb) goto _resume; \
+    } while (0)
+
+#define cco_cancel_group(waitgroup) \
+    _cco_cancel_group(_state->fb, waitgroup)
+
+#define cco_cancel_all() \
+    for (cco_fiber *_fbi = _state->fb->next; _fbi != _state->fb; _fbi = _fbi->next) \
+        cco_cancel_fiber(_fbi) \
+
+/* Recover the thrown error; to be used in cco_drop section upon handling cco_err()->code */
+#define cco_recover \
+    do { \
+        cco_fiber* _fb = _state->fb; \
+        c_assert(_fb->err.code); \
+        _fb->task->base.state = _fb->recover_state; \
+        _fb->err.code = 0; \
+        goto _resume; \
+    } while (0)
 
 /* Asymmetric coroutine await/call */
 #define cco_await_task(...) c_MACRO_OVERLOAD(cco_await_task, __VA_ARGS__)
-#define cco_await_task_2(a_task, fiber) cco_await_task_3(a_task, fiber, CCO_DONE)
-#define cco_await_task_3(a_task, fiber, _awaitbits) do { \
+#define cco_await_task_1(a_task) cco_await_task_2(a_task, CCO_DONE)
+#define cco_await_task_2(a_task, _awaitbits) do { \
     {   cco_task* _await_task = cco_cast_task(a_task); \
-        cco_fiber* _fb = fiber; \
+        cco_fiber* _fb = _state->fb; \
         _await_task->base.awaitbits = (_awaitbits); \
         _await_task->base.parent_task = _fb->task; \
         _fb->task = _await_task; \
+        _await_task->base.state.fb = _fb; \
     } \
-    cco_yield_v(CCO_NOOP); \
+    cco_suspend; \
 } while (0)
 
 /* Symmetric coroutine flow of control transfer */
-#define cco_yield_to(a_task, fiber) do { \
+#define cco_yield_to(a_task) do { \
     {   cco_task* _to_task = cco_cast_task(a_task); \
-        cco_fiber* _fb = fiber; \
+        cco_fiber* _fb = _state->fb; \
         _to_task->base.awaitbits = _fb->task->base.awaitbits; \
-        _to_task->base.parent_task = _fb->task->base.parent_task; \
+        _to_task->base.parent_task = NULL; \
         _fb->task = _to_task; \
+        _to_task->base.state.fb = _fb; \
     } \
-    cco_yield_v(CCO_NOOP); \
+    cco_suspend; \
 } while (0)
+
+#define cco_resume(a_task) \
+    _cco_resume_task(cco_cast_task(a_task))
+
+static inline int _cco_resume_task(cco_task* task)
+    { return task->base.func(task); }
 
 /*
  * cco_run_fiber()/cco_run_task(): Run fibers/tasks in parallel
  */
-#define cco_new_task(Task, ...) \
-    (c_new(struct Task, {{.func=Task}, __VA_ARGS__}))
-
 #define cco_new_fiber(...) c_MACRO_OVERLOAD(cco_new_fiber, __VA_ARGS__)
 #define cco_new_fiber_1(task) cco_new_fiber_2(task, NULL)
-#define cco_new_fiber_2(task, env) _cco_new_fiber(cco_cast_task(task), env)
+#define cco_new_fiber_2(task, env) _cco_new_fiber(cco_cast_task(task), env, NULL)
 
 #define cco_spawn(...) c_MACRO_OVERLOAD(cco_spawn, __VA_ARGS__)
-#define cco_spawn_2(task, fiber) cco_spawn_3(task, fiber, NULL)
-#define cco_spawn_3(task, fiber, env) _cco_spawn(cco_cast_task(task), fiber, env)
+#define cco_spawn_1(task) _cco_spawn(cco_cast_task(task), NULL, _state->fb, NULL)
+#define cco_spawn_2(task, env) _cco_spawn(cco_cast_task(task), env, _state->fb, NULL)
+#define cco_spawn_3(task, env, fiber) _cco_spawn(cco_cast_task(task), env, fiber, NULL)
+
+#define cco_reset_group(waitgroup) ((waitgroup)->launch_count = 0)
+#define cco_launch(...) c_MACRO_OVERLOAD(cco_launch, __VA_ARGS__)
+#define cco_launch_2(task, waitgroup) cco_launch_3(task, waitgroup, NULL)
+#define cco_launch_3(task, waitgroup, env) do { \
+    cco_group* _wg = waitgroup; _wg->launch_count += 1; \
+    _cco_spawn(cco_cast_task(task), env, _state->fb, _wg); \
+} while (0)
+
+#define cco_await_all(waitgroup) \
+    cco_await((waitgroup)->launch_count == 0); \
+
+#define cco_await_n(waitgroup, n) do { \
+    const int n_ = n; \
+    (waitgroup)->await_count = n_ < 0 ? -n_ : (waitgroup)->launch_count - n_; \
+    cco_await((waitgroup)->launch_count == (waitgroup)->await_count); \
+} while (0)
+
+#define cco_await_any(waitgroup) \
+    cco_await_n(waitgroup, 1)
+
+#define cco_await_cancel(waitgroup) do { \
+    _cco_cancel_group(_state->fb, waitgroup); \
+    /* Note: current fiber must not be in the waitgroup */ \
+    cco_await_all(waitgroup); \
+} while (0)
 
 #define cco_run_fiber(...) c_MACRO_OVERLOAD(cco_run_fiber, __VA_ARGS__)
 #define cco_run_fiber_1(fiber_ref) \
-    for (cco_fiber** _it_ref = fiber_ref; (*_it_ref = cco_resume_next(*_it_ref)) != NULL; )
+    for (cco_fiber** _it_ref = fiber_ref; (*_it_ref = cco_execute_next(*_it_ref)) != NULL; )
 #define cco_run_fiber_2(it, fiber) \
-    for (cco_fiber* it = fiber; (it = cco_resume_next(it)) != NULL; )
+    for (cco_fiber* it = fiber; (it = cco_execute_next(it)) != NULL; )
 
 #define cco_run_task(...) c_MACRO_OVERLOAD(cco_run_task, __VA_ARGS__)
 #define cco_run_task_1(task) cco_run_task_2(task, NULL)
 #define cco_run_task_2(task, env) cco_run_fiber_2(_it_fb, cco_new_fiber_2(task, env))
 #define cco_run_task_3(it, task, env) cco_run_fiber_2(it, cco_new_fiber_2(task, env))
 
-static inline bool cco_joined(const cco_fiber* fiber)
-    { return fiber == fiber->next; }
-#define cco_is_joined(fb) cco_joined(fb) // [deprecated]
+#define cco_joined() \
+    (_state->fb == _state->fb->next)
 
-extern cco_fiber* _cco_new_fiber(cco_task* task, void* env);
-extern cco_fiber* _cco_spawn(cco_task* task, cco_fiber* fb, void* env);
-extern cco_fiber* cco_resume_next(cco_fiber* prev);
-extern int        cco_resume_current(cco_fiber* co); /* coroutine */
+extern cco_fiber* _cco_new_fiber(cco_task* task, void* env, cco_group* wg);
+extern cco_fiber* _cco_spawn(cco_task* task, void* env, cco_fiber* fb, cco_group* wg);
+extern int        cco_execute(cco_fiber* fb); // is a coroutine itself
+extern cco_fiber* cco_execute_next(cco_fiber* fb);  // resume and return the next fiber
+extern void       _cco_cancel_group(cco_fiber* fb, cco_group* waitgroup);
 
 /* -------------------------- IMPLEMENTATION ------------------------- */
 #if defined i_implement || defined STC_IMPLEMENT
 #include <stdio.h>
 
-int cco_resume_current(cco_fiber* fb) {
+int cco_execute(cco_fiber* fb) {
     cco_async (fb) {
         while (1) {
             fb->parent_task = fb->task->base.parent_task;
             fb->awaitbits = fb->task->base.awaitbits;
-            fb->result = cco_resume_task(fb->task, fb);
-            if (fb->error) {
+            fb->status = fb->task->base.func(fb->task); // resume
+            // Note: if fb->status == CCO_DONE, fb->task may already be destructed.
+            if (fb->err.code && (fb->status == CCO_DONE || !fb->task->base.state.drop)) {
                 fb->task = fb->parent_task;
                 if (fb->task == NULL)
                     break;
@@ -289,85 +369,63 @@ int cco_resume_current(cco_fiber* fb) {
                 cco_stop(fb->task);
                 continue;
             }
-            if (!((fb->result & ~fb->awaitbits) || (fb->task = fb->parent_task) != NULL))
+            if (!((fb->status & ~fb->awaitbits) || (fb->task = fb->parent_task) != NULL))
                 break;
-            cco_yield_v(CCO_NOOP);
+            cco_suspend;
         }
     }
 
-    if (fb->error != 0) {
-        fprintf(stderr, __FILE__ ":%d: error: unhandled error '%d' in a coroutine task at line %d.\n",
-                        __LINE__, fb->error, fb->error_line);
-        exit(fb->error);
+    if ((uint32_t)fb->err.code & ~CCO_CANCEL) { // Allow CCO_CANCEL not to trigger error.
+        fprintf(stderr, __FILE__ ": error: unhandled coroutine error '%d'\n"
+                        "%s:%d: cco_throw(%d);\n",
+                        fb->err.code, fb->err.file, fb->err.line, fb->err.code);
+        exit(fb->err.code);
     }
-    return 0;
+    return CCO_DONE;
 }
 
-cco_fiber* cco_resume_next(cco_fiber* prev) {
-    cco_fiber *curr = prev->next, *unlink;
-    int ret = cco_resume_current(curr);
+cco_fiber* cco_execute_next(cco_fiber* fb) {
+    cco_fiber *_next = fb->next, *unlinked;
+    int ret = cco_execute(_next);
 
     if (ret == CCO_DONE) {
-        unlink = curr;
-        curr = (curr == prev ? NULL : curr->next);
-        prev->next = curr;
-        free(unlink);
+        unlinked = _next;
+        _next = (_next == fb ? NULL : _next->next);
+        fb->next = _next;
+        c_free_n(unlinked, 1);
     }
-    return curr;
+    return _next;
 }
 
-cco_fiber* _cco_new_fiber(cco_task* _task, void* env) {
+void _cco_cancel_group(cco_fiber* fb, cco_group* waitgroup) {
+    for (cco_fiber *fbi = fb->next; fbi != fb; fbi = fbi->next) {
+        cco_task* top = fbi->task;
+        while (top->base.parent_task)
+            top = top->base.parent_task;
+        if (top->base.state.wg == waitgroup)
+            cco_cancel_fiber(fbi);
+    }
+}
+
+cco_fiber* _cco_new_fiber(cco_task* _task, void* env, cco_group* wg) {
     cco_fiber* new_fb = c_new(cco_fiber, {.task=_task, .env=env});
+    _task->base.state.fb = new_fb;
+    _task->base.state.wg = wg;
     return (new_fb->next = new_fb);
 }
 
-cco_fiber* _cco_spawn(cco_task* _task, cco_fiber* fb, void* env) {
+cco_fiber* _cco_spawn(cco_task* _task, void* env, cco_fiber* fb, cco_group* wg) {
     cco_fiber* new_fb;
     new_fb = fb->next = (fb->next == NULL ? fb : c_new(cco_fiber, {.next=fb->next}));
     new_fb->task = _task;
     new_fb->env = (env == NULL ? fb->env : env);
+    _task->base.state.fb = new_fb;
+    _task->base.state.wg = wg;
     return new_fb;
 }
 
 #undef i_implement
 #endif
-
-/* // Iterators for coroutine generators
- *
- * typedef struct { // A generator data struct
- *     Data data; ...
- * } Gen, Gen_value;
- *
- * // Define the iterator coroutine struct
- * typedef struct {
- *     cco_base base; // or a task base state.
- *     Gen* ref;
- *     ...
- * } Gen_iter;
- *
- * // Define the iterator coroutine func; produce the next value:
- * int Gen_next(Gen_iter* it) {
- *     cco_async (it) {
- *        ... it->ref->data ...
- *        cco_yield; // suspend exec, gen with value ready
- *        ...
- *     }
- *     it->ref = NULL; // stops the iteration
- *     return 0;
- * }
- *
- * // Return the coroutine iter; advance to the first yield:
- * Gen_iter Gen_begin(Gen* g) {
- *     Gen_iter it = {.ref = g};
- *     ...
- *     Gen_next(&it);
- *     return it;
- * }
- *
- * ...
- * for (c_each(i, Gen, gen))
- *     printf("%d ", *i.ref);
- */
 
 /*
  * Iterate containers with already defined iterator (prefer to use in coroutines only):
@@ -382,26 +440,26 @@ cco_fiber* _cco_spawn(cco_task* _task, cco_fiber* fb, void* env) {
  * Using c_filter with coroutine iterators:
  */
 #define cco_flt_take(n) \
-    (c_flt_take(n), fltbase.done ? _it.base.state = CCO_STATE_CLEANUP : 1)
+    (c_flt_take(n), fltbase.done ? (_it.base.state.pos = CCO_STATE_DROP, _it.base.state.drop = 1) : 1)
 
 #define cco_flt_takewhile(pred) \
-    (c_flt_takewhile(pred), fltbase.done ? _it.base.state = CCO_STATE_CLEANUP : 1)
+    (c_flt_takewhile(pred), fltbase.done ? (_it.base.state.pos = CCO_STATE_DROP, _it.base.state.drop = 1) : 1)
 
 
 /*
  * Semaphore
  */
 
-typedef struct { ptrdiff_t count; } cco_semaphore;
+typedef struct { ptrdiff_t acq_count; } cco_semaphore;
 
 #define cco_make_semaphore(value) (c_literal(cco_semaphore){value})
-#define cco_set_semaphore(sem, value) ((sem)->count = value)
-#define cco_acquire_semaphore(sem) (--(sem)->count)
-#define cco_release_semaphore(sem) (++(sem)->count)
+#define cco_set_semaphore(sem, value) ((sem)->acq_count = value)
+#define cco_acquire_semaphore(sem) (--(sem)->acq_count)
+#define cco_release_semaphore(sem) (++(sem)->acq_count)
 
 #define cco_await_semaphore(sem) \
     do { \
-        cco_await((sem)->count > 0); \
+        cco_await((sem)->acq_count > 0); \
         cco_acquire_semaphore(sem); \
     } while (0)
 
@@ -463,12 +521,6 @@ typedef struct { ptrdiff_t count; } cco_semaphore;
         select(0, NULL, NULL, NULL, &tv);
     }
 #endif
-// [deprecated]:
-#define cco_sleep_sec cco_sleep
-#define cco_make_timer_sec cco_make_timer
-#define cco_timer_elapsed_sec cco_timer_elapsed
-#define cco_timer_remaining_sec cco_timer_remaining
-#define cco_await_timer_sec cco_await_timer
 
 typedef struct { double duration; long long start_time; } cco_timer;
 

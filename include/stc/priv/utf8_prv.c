@@ -85,24 +85,41 @@ bool utf8_valid_n(const char* s, isize nbytes) {
     return d.state == utf8_ACCEPT;
 }
 
+#define _binsearch(c, at, N, ret) do { \
+    int _n = N, _i = 0, _mid = _n/2; \
+    while (_n > 0) { \
+        if (at(_i + _mid) < c) { \
+            _i += _mid + 1; \
+            _n -= _mid + 1; \
+            _mid = _n*7/8; \
+        } else { \
+            _n = _mid; \
+            _mid = _n/8; \
+        } \
+    } \
+    ret = (_i >= N || at(_i) < c) ? N : _i; \
+} while (0)
+
 uint32_t utf8_casefold(uint32_t c) {
-    for (int i=0; i < casefold_len; ++i) {
+    #define _at_fold(idx) casemappings[idx].c2
+    int i;
+    _binsearch(c, _at_fold, casefold_len, i);
+    if (i < casefold_len && casemappings[i].c1 <= c && c <= casemappings[i].c2) {
         const struct CaseMapping entry = casemappings[i];
-        if (c <= entry.c2) {
-            if (c < entry.c1) return c;
-            int d = entry.m2 - entry.c2;
-            if (d == 1) return c + ((entry.c2 & 1U) == (c & 1U));
-            return (uint32_t)((int)c + d);
-        }
+        int d = entry.m2 - entry.c2;
+        if (d == 1) return c + ((entry.c2 & 1U) == (c & 1U));
+        return (uint32_t)((int)c + d);
     }
     return c;
 }
 
 uint32_t utf8_tolower(uint32_t c) {
-    for (int i=0; i < (int)(sizeof upcase_ind/sizeof *upcase_ind); ++i) {
+    #define _at_upper(idx) casemappings[upcase_ind[idx]].c2
+    int i, n = c_countof(upcase_ind);
+    _binsearch(c, _at_upper, n, i);
+    if (i < n) {
         const struct CaseMapping entry = casemappings[upcase_ind[i]];
-        if (c <= entry.c2) {
-            if (c < entry.c1) return c;
+        if (entry.c1 <= c && c <= entry.c2) {
             int d = entry.m2 - entry.c2;
             if (d == 1) return c + ((entry.c2 & 1U) == (c & 1U));
             return (uint32_t)((int)c + d);
@@ -112,11 +129,13 @@ uint32_t utf8_tolower(uint32_t c) {
 }
 
 uint32_t utf8_toupper(uint32_t c) {
-    for (int i=0; i < (int)(sizeof lowcase_ind/sizeof *lowcase_ind); ++i) {
+    #define _at_lower(idx) casemappings[lowcase_ind[idx]].m2
+    int i, n = c_countof(lowcase_ind);
+    _binsearch(c, _at_lower, n, i);
+    if (i < n) {
         const struct CaseMapping entry = casemappings[lowcase_ind[i]];
-        if (c <= entry.m2) {
-            int d = entry.m2 - entry.c2;
-            if (c < (uint32_t)(entry.c1 + d)) return c;
+        int d = entry.m2 - entry.c2;
+        if (entry.c1 + (uint32_t)d <= c && c <= entry.m2) {
             if (d == 1) return c - ((entry.m2 & 1U) == (c & 1U));
             return (uint32_t)((int)c - d);
         }

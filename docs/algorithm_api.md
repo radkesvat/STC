@@ -187,14 +187,15 @@ if (c_is(SumType* obj, VariantTagA, VariantTagA_type* x))
 ```
 The **c_when** statement is exhaustive. The compiler will give a warning if not all variants are
 covered by **c_is** (requires `-Wall` or `-Wswitch` gcc/clang compiler flag). The first enum value
-is deliberately set to 1 in order to easier detect zero or not initialized variants.
+is deliberately set to `__LINE__*1000` in order to easier detect zero or not initialized variants.
 
 * Note: The `x` variables in the synopsis are "auto" type declared/defined - see examples.
 * Caveat 1: `c_when()` and `if (c_is())` behaves like a one-iteration loop; i.e, the use of `continue`
   and `break` will just break out of its block (meaning not out of any outer loop/switch).
 * Caveat 2: Sum types will generally not work in coroutines because the `x` variable is local and therefore
-will not be preserved across `cco_yield..` / `cco_await..`.
-* Caveat 3: In the second (2) usage, `c_is(obj,VE,x)` combined with `&&` or `||` will not compile.
+will not be preserved across `cco_suspend` / `cco_yield..` / `cco_await..`.
+* Caveat 3: The second usage (2), `c_is(obj, TAG, x)` can only be used isolated in an if-statement, like
+in the _drop() function of Example 2 below.
 
 ### Example 1
 
@@ -204,7 +205,7 @@ will not be preserved across `cco_yield..` / `cco_await..`.
 #include <stc/algorithm.h>
 
 c_sumtype (Tree,
-    (Empty, _Bool),
+    (Empty, bool),
     (Leaf, int),
     (Node, struct {int value; Tree *left, *right;})
 );
@@ -244,13 +245,13 @@ its data type (payload). Because C does not have namespaces, it is recommended t
 #include <stc/cstr.h>
 
 c_sumtype (Color,
-    (ColorRgb, struct {int32 r, g, b;}),
-    (ColorHsv, struct {int32 h, s, v;})
+    (ColorRgb, struct {int32_t r, g, b;}),
+    (ColorHsv, struct {int32_t h, s, v;})
 );
 
 c_sumtype (Message,
-    (MessageQuit, _Bool),
-    (MessageMove, struct {int32 x, y;}),
+    (MessageQuit, bool),
+    (MessageMove, struct {int32_t x, y;}),
     (MessageWrite, cstr),
     (MessageChangeColor, Color)
 );
@@ -696,21 +697,7 @@ c_filter(crange, c_iota(3), true
 ```
 </details>
 <details>
-<summary><b>c_new, c_delete, c_malloc, etc.</b> - Allocation helpers</summary>
-
-### c_new, c_delete
-
-- Type\* `c_new`(**Type**, value) - Allocate *and initialize* a new object on the heap with *value*.
-- Type\* `c_new_n`(**Type**, n) - Allocate an array of ***n*** new objects on the heap, initialized to zero.
-- void `c_delete`(**Type**, ptr) - *Type_drop(ptr)* and *c_free(ptr, ..)* allocated on the heap. NULL is OK.
-- void `c_delete_n`(**Type**, arr, n) - *Type_drop(&arr[i])* and *c_free(arr, ..)* of ***n*** objects allocated on the heap. (NULL, 0) is OK.
-```c++
-#include <stc/cstr.h>
-
-cstr* stringptr = c_new (cstr, cstr_from("Hello"));
-printf("%s\n", cstr_str(stringp));
-c_delete(cstr, stringptr);
-```
+<summary><b>c_malloc, c_calloc, c_realloc, c_free, c_new, c_delete_n</b> - Allocator helpers</summary>
 
 ### c_malloc, c_calloc, c_realloc, c_free
 Memory allocator wrappers which uses signed sizes. Note that the signatures for
@@ -722,6 +709,21 @@ default in containers unless `i_malloc`, `i_calloc`, `i_realloc`, and `i_free` a
 - void* `c_realloc`(void* old_p, isize old_sz, isize new_sz)
 - void  `c_free`(void* p, isize sz)
 
+### c_new, c_new_n, c_new_items, c_realloc_n, c_free_n, c_delete_n
+
+- Type\* `c_new`(**Type**, value) - Allocate *and initialize* a new object on the heap with *value*.
+- Type\* `c_new_n`(**Type**, n) - Allocate an array of ***n*** new objects on the heap, *uninitialized*.
+- Type\* `c_new_items`(**Type**, {v1, v2, ...}) - Allocate an array of new initialized objects on the heap.
+- void\* `c_realloc_n`(arr, old_n, n) - Calls *c_realloc(arr, (old_n)\*c_sizeof \*(arr), (n)\*c_sizeof \*(arr))*.
+- void `c_free_n`(arr, n) - Calls *c_free(arr, (n)\*c_sizeof \*(arr))*.
+- void `c_delete_n`(**Type**, arr, n) - Calls *Type_drop(&arr[i])* and *c_free_n(arr, n)*.
+```c++
+#include <stc/cstr.h>
+
+cstr* stringptr = c_new (cstr, cstr_from("Hello"));
+printf("%s\n", cstr_str(stringp));
+c_delete_n(cstr, stringptr, 1);
+```
 </details>
 <details>
 <summary><b>c_swap, c_countof, c_const_cast, c_safe_case</b></summary>

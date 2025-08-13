@@ -156,14 +156,21 @@ STC_INLINE void         _c_MEMB(_pop_back)(Self* self) { _c_MEMB(_pop)(self); }
 STC_INLINE Self _c_MEMB(_init)(void)
     { return c_literal(Self){0}; }
 
-STC_INLINE Self _c_MEMB(_with_size)(const isize size, _m_value null)
-    { Self cx = {0}; _c_MEMB(_resize)(&cx, size, null); return cx; }
+STC_INLINE Self _c_MEMB(_with_capacity)(isize cap)
+    { Self out = {_i_new_n(_m_value, cap), 0, cap}; return out; }
 
-STC_INLINE Self _c_MEMB(_with_capacity)(const isize cap)
-    { Self cx = {0}; _c_MEMB(_reserve)(&cx, cap); return cx; }
+STC_INLINE Self _c_MEMB(_with_size_uninit)(isize size)
+    { Self out = {_i_new_n(_m_value, size), size, size}; return out; }
 
-STC_INLINE Self _c_MEMB(_from_n)(const _m_raw* raw, isize n)
-    { Self cx = {0}; _c_MEMB(_put_n)(&cx, raw, n); return cx; }
+STC_INLINE Self _c_MEMB(_with_size)(isize size, _m_raw default_raw) {
+    Self out = {_i_new_n(_m_value, size), size, size};
+    while (size) out.data[--size] = i_keyfrom(default_raw);
+    return out;
+}
+STC_INLINE Self _c_MEMB(_from_n)(const _m_raw* raw, isize n) {
+    Self out = _c_MEMB(_with_capacity)(n);
+    _c_MEMB(_put_n)(&out, raw, n); return out;
+}
 #endif
 
 STC_INLINE void _c_MEMB(_shrink_to_fit)(Self* self)
@@ -259,27 +266,6 @@ STC_INLINE bool _c_MEMB(_eq)(const Self* self, const Self* other) {
 #if defined i_implement
 
 STC_DEF void
-_c_MEMB(_copy)(Self* self, const Self* other) {
-    if (self == other) return;
-    _c_MEMB(_clear)(self);
-    _c_MEMB(_reserve)(self, other->size);
-    self->size = other->size;
-    for (c_range(i, other->size))
-        self->data[i] = i_keyclone((other->data[i]));
-}
-
-STC_DEF Self
-_c_MEMB(_clone)(Self vec) {
-    Self out = vec, *self = &out; (void)self;
-    out.data = NULL; out.size = out.capacity = 0;
-    _c_MEMB(_reserve)(&out, vec.size);
-    out.size = vec.size;
-    for (c_range(i, vec.size))
-        out.data[i] = i_keyclone(vec.data[i]);
-    return out;
-}
-
-STC_DEF void
 _c_MEMB(_clear)(Self* self) {
     if (self->size == 0) return;
     _m_value *p = self->data + self->size;
@@ -293,14 +279,13 @@ _c_MEMB(_drop)(const Self* cself) {
     if (self->capacity == 0)
         return;
     _c_MEMB(_clear)(self);
-    i_free(self->data, self->capacity*c_sizeof(*self->data));
+    _i_free_n(self->data, self->capacity);
 }
 
 STC_DEF bool
 _c_MEMB(_reserve)(Self* self, const isize cap) {
     if (cap > self->capacity || (cap && cap == self->size)) {
-        _m_value* d = (_m_value*)i_realloc(self->data, self->capacity*c_sizeof *d,
-                                           cap*c_sizeof *d);
+        _m_value* d = (_m_value*)_i_realloc_n(self->data, self->capacity, cap);
         if (d == NULL)
             return false;
         self->data = d;
@@ -346,6 +331,27 @@ _c_MEMB(_erase_n)(Self* self, const isize idx, const isize len) {
 }
 
 #if !defined i_no_clone
+STC_DEF void
+_c_MEMB(_copy)(Self* self, const Self* other) {
+    if (self == other) return;
+    _c_MEMB(_clear)(self);
+    _c_MEMB(_reserve)(self, other->size);
+    self->size = other->size;
+    for (c_range(i, other->size))
+        self->data[i] = i_keyclone((other->data[i]));
+}
+
+STC_DEF Self
+_c_MEMB(_clone)(Self vec) {
+    Self out = vec, *self = &out; (void)self;
+    out.data = NULL; out.size = out.capacity = 0;
+    _c_MEMB(_reserve)(&out, vec.size);
+    out.size = vec.size;
+    for (c_range(i, vec.size))
+        out.data[i] = i_keyclone(vec.data[i]);
+    return out;
+}
+
 STC_DEF _m_iter
 _c_MEMB(_copy_to)(Self* self, const isize idx,
                   const _m_value arr[], const isize n) {
@@ -383,5 +389,4 @@ _c_MEMB(_find_in)(const Self* self, _m_iter i1, _m_iter i2, _m_raw raw) {
 }
 #endif //  _i_has_eq
 #endif // i_implement
-#include "priv/linkage2.h"
-#include "priv/template2.h"
+#include "sys/finalize.h"

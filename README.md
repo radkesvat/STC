@@ -3,7 +3,7 @@
 
 # STC - Smart Template Containers
 
-## Version 5.1 RC5
+## Version 6.0 beta4
 STC is a mature, comprehensive, general purpose container and algorithm library for C99/C11.
 It has excellent ergonomics and requires virtually no boilerplate code. The library adds many
 missing features to C, like common data containers, algorithms, and abstractions found in
@@ -11,7 +11,26 @@ contemporary system languages like Zig, Rust, and C++. Containers and algorithms
 or generic, which allows for a fully typesafe, compact, and high performance implementation.
 
 <details>
-<summary><b>Version 5 NEWS</b></summary>
+<summary><b>Version 6 NEWS</b></summary>
+Apologies for the multiple API changes particularly on the coroutine, cspan and cregex modules
+after V5.1. From upcoming V6.0 release, API is planned to be stable and changes will be
+made backward compatible.
+
+V6.0:
+- New powerful V2 coroutines with waitgroups, cancellation and async_drop.
+- Fixed #149: improved cregex API and fixed bug on word-boundary match.
+- Fixed #143: major container initialization flaw.
+- Fixed #146: regression on cstr initialization.
+- Fixed #142: regression regarding i_no_clone.
+- Fixed #138: general hash function bug.
+- Fixed queue/deque shrink_to_fit() and reserve() bugs.
+- Fixed i_aux and custom allocations bugs.
+- Fixed #136: missing exports in hmap, #137: declare_hash_set()
+- Fixed #133: bug in vec/stack _begin() and _rbegin().
+- Fixed #129 & #150: Makefile bugs and improvements.
+- Fixed #128: bug in cstr_istarts_with().
+- Issue #123: Added GNU print format attribute to cstr_from_fmt(), cstr_printf().
+- Improved documentation.
 
 V5.1:
 - Specifying containers with non-trivial element types can now be done with a single `#define`
@@ -75,28 +94,31 @@ Containers
 - [***arc*** - (atomic) reference counted; shared pointer](docs/arc_api.md)
 - [***box*** - heap allocated unique pointer`](docs/box_api.md)
 - [***cbits*** - dynamic bitset](docs/cbits_api.md)
+- [***cstr*** - string type (short string optimized)](docs/cstr_api.md)
 - [***list*** - forward linked list](docs/list_api.md)
 - [***stack*** - stack type](docs/stack_api.md)
 - [***vec*** - vector type](docs/vec_api.md)
 - [***deque*** - double-ended queue](docs/deque_api.md)
 - [***queue*** - queue type](docs/queue_api.md)
 - [***pqueue*** - priority queue](docs/pqueue_api.md)
-- [***hmap*** - hashmap (unordered)](docs/hmap_api.md)
-- [***hset*** - hashset (unordered)](docs/hset_api.md)
-- [***smap*** - sorted binary tree map](docs/smap_api.md)
-- [***sset*** - sorted binary tree set](docs/sset_api.md)
-- [***cstr*** - string type (short string optimized)](docs/cstr_api.md)
+- [***hashmap*** - unordered map](docs/hmap_api.md)
+- [***hashset*** - unordered set](docs/hset_api.md)
+- [***sortedmap*** - binary tree map](docs/smap_api.md)
+- [***sortedset*** - binary tree set](docs/sset_api.md)
+
+Views
+-----
+- [***cspan*** - dynamic multi-dimensional (sub)span array view](docs/cspan_api.md)
 - [***csview*** - string view (non-zero terminated)](docs/csview_api.md)
 - [***zsview*** - zero-terminated string view](docs/zsview_api.md)
-- [***cspan*** - single and multidimensional span (view)](docs/cspan_api.md)
 
 Algorithms
 ----------
-- [***Ranged for-loop abstractions***](docs/algorithm_api.md#ranged-for-loop-control-blocks)
-- [***Generic algorithms***](docs/algorithm_api.md#generic-algorithms)
-- [***Sum types*** - a.k.a. variants or tagged unions](docs/algorithm_api.md#sum-types)
-- [***Coroutines*** - ergonomic portable coroutines](docs/coroutine_api.md)
+- [***Coroutines*** - ergonomic, portable coroutines](docs/coroutine_api.md)
+- [***Sum types*** - a.k.a. variants, tagged/discriminating unions](docs/algorithm_api.md#sum-types)
 - [***Regular expressions*** - Rob Pike's Plan 9 regexp modernized!](docs/cregex_api.md)
+- [***for-loop abstractions*** - ranged and on containers](docs/algorithm_api.md#ranged-for-loop-control-blocks)
+- [***Misc generic algorithms*** - incl. fast qsort/binsort/lowerbound](docs/algorithm_api.md#generic-algorithms)
 - [***Random numbers*** - a very fast *PRNG* based on *SFC64*](docs/random_api.md)
 - [***Command line argument parser*** - similar to *getopt()*](docs/coption_api.md)
 
@@ -846,7 +868,7 @@ void maptest()
 ```
 Another example is to sort struct elements by the *active field* and *reverse* flag:
 
-[ [Run this code](https://godbolt.org/z/aKe5hMYMr) ]
+[ [Run this code](https://godbolt.org/z/eqrGGzbKh) ]
 ```c++
 #include <stdio.h>
 #include <time.h>
@@ -860,26 +882,26 @@ typedef struct {
     time_t lastWriteTime;
 }  FileMetaData;
 
-enum FMDActive {FMD_fileName, FMD_directory, FMD_size, FMD_lastWriteTime};
+enum FMDActive {FMD_fileName, FMD_directory, FMD_size, FMD_lastWriteTime, FMD_LAST};
+typedef struct { enum FMDActive activeField; bool reverse; } FMDVectorSorting;
 
-struct FMDSelector { enum FMDActive activeField; bool reverse; };
-int FileMetaData_cmp(const struct FMDVector_aux*, const FileMetaData*, const FileMetaData*);
+int FileMetaData_cmp(const FMDVectorSorting*, const FileMetaData*, const FileMetaData*);
 void FileMetaData_drop(FileMetaData*);
 
-#define T FMDVector, FileMetaData, (c_no_clone)
-#define i_aux struct FMDSelector
+#define T FMDVector, FileMetaData, (c_keyclass | c_no_clone)
+#define i_aux FMDVectorSorting
 #define i_cmp(x, y) FileMetaData_cmp(&self->aux, x, y)
-#define i_keydrop FileMetaData_drop
 #include <stc/stack.h>
 // --------------
 
-int FileMetaData_cmp(const struct FMDVector_aux* aux, const FileMetaData* a, const FileMetaData* b) {
+int FileMetaData_cmp(const FMDVectorSorting* aux, const FileMetaData* a, const FileMetaData* b) {
     int dir = aux->reverse ? -1 : 1;
     switch (aux->activeField) {
         case FMD_fileName: return dir*cstr_cmp(&a->fileName, &b->fileName);
         case FMD_directory: return dir*cstr_cmp(&a->directory, &b->directory);
         case FMD_size: return dir*c_default_cmp(&a->size, &b->size);
         case FMD_lastWriteTime: return dir*c_default_cmp(&a->lastWriteTime, &b->lastWriteTime);
+        default:;
     }
     return 0;
 }
@@ -897,8 +919,8 @@ int main(void) {
     });
 
     vec.aux.reverse = true;
-    for (c_range(activeField, FMD_lastWriteTime + 1)) {
-        vec.aux.activeField = (enum FMDActive)activeField;
+    for (c_range_t(enum FMDActive, field, FMD_LAST)) {
+        vec.aux.activeField = field;
         FMDVector_sort(&vec);
 
         for (c_each(i, FMDVector, vec)) {
@@ -911,7 +933,26 @@ int main(void) {
     FMDVector_drop(&vec);
 }
 ```
+</details>
+<details>
+<summary>Extended templated containers (advanced)</summary>
 
+## Extended templated containers
+
+It is possible to extend the functionality of templated container by adding functions to them,
+while having all the input and derived/defaulted template parameters available. Below we add
+an alias function `_len()` for `_size()` in a new file "extvec.h", which can be used like stc/vec.h:
+```c++
+// extvec.h
+#define i_extend
+#include <stc/vec.h>
+
+STC_INLINE isize _c_MEMB(_len)(Self* self) {
+    return _c_MEMB(_size)(self);
+}
+
+#include <stc/sys/finalize.h>
+```
 </details>
 <details>
 <summary>Memory efficiency</summary>

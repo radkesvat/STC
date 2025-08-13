@@ -208,14 +208,14 @@ TEST(cregex, search_all)
         int res;
         EXPECT_EQ(re.error, CREG_OK);
         input="ab,ab|,ab";
-        res = cregex_match_next(&re, input, &m);
+        res = cregex_match_pro(&re, input, &m, CREG_NEXT);
         EXPECT_EQ(M_START(m), 0);
-        res = cregex_match_next(&re, input, &m);
+        res = cregex_match_pro(&re, input, &m, CREG_NEXT);
         EXPECT_EQ(res, CREG_OK);
         EXPECT_EQ(M_START(m), 3);
-        res = cregex_match_next(&re, input, &m);
+        res = cregex_match_pro(&re, input, &m, CREG_NEXT);
         EXPECT_EQ(M_START(m), 7);
-        res = cregex_match_next(&re, input, &m);
+        res = cregex_match_pro(&re, input, &m, CREG_NEXT);
         EXPECT_NE(res, CREG_OK);
     }
 }
@@ -329,4 +329,14 @@ TEST(cregex, utf8_bad_string)
     EXPECT_GT(0, utf8_icmp(bad, "tHiS iS bAd ��StRiNgX"));
     EXPECT_FALSE(utf8_valid(bad));
     EXPECT_TRUE(utf8_valid_n(bad, 12));
+}
+
+TEST(cregex, match_csview_without_match_array)
+{
+    c_with (cregex re = {0}, cregex_drop(&re)) {
+        re = cregex_from("^second$");
+        const char* buffer = "only second word is in csview";
+        csview input = c_sv(buffer + 5, 6);
+        EXPECT_EQ(cregex_match_sv(&re, input, NULL, CREG_DEFAULT), CREG_OK);
+    }
 }

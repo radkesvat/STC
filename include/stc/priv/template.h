@@ -81,18 +81,15 @@
 #endif
 
 #if defined i_aux && c_NUMARGS(i_aux) == 2
+  // shorthand for defining i_aux AND i_allocator as a one-liner combo.
+  #define _i_aux_alloc
   #define _i_aux_def c_GETARG(1, i_aux) aux;
+  #undef i_allocator // override:
   #define i_allocator c_GETARG(2, i_aux)
 #elif defined i_aux
   #define _i_aux_def i_aux aux;
 #else
   #define _i_aux_def
-#endif
-#if defined i_aux && defined i_allocator
-  #define _i_aux_alloc
-#endif
-#if !defined i_allocator
-  #define i_allocator c
 #endif
 
 #if c_OPTION(c_declared)
@@ -156,8 +153,6 @@
   #endif
   #if !defined i_keyfrom && defined i_keyraw
     #define i_keyfrom c_JOIN(i_keyclass, _from)
-  #elif !defined i_keyfrom && !defined i_no_clone
-    #define i_keyfrom c_JOIN(i_keyclass, _clone)
   #endif
   #if !defined i_keytoraw && defined i_keyraw
     #define i_keytoraw c_JOIN(i_keyclass, _toraw)
@@ -222,9 +217,7 @@
 #ifndef i_tag
   #define i_tag i_key
 #endif
-#if !defined i_keyfrom && defined i_keyclone && !defined i_keyraw
-  #define i_keyfrom i_keyclone
-#elif !defined i_keyfrom
+#if !defined i_keyfrom
   #define i_keyfrom c_default_clone
 #else
   #undef i_no_emplace
@@ -261,8 +254,6 @@
   #endif
   #if !defined i_valfrom && defined i_valraw
     #define i_valfrom c_JOIN(i_valclass, _from)
-  #elif !defined i_valfrom && !defined i_no_clone
-    #define i_valfrom c_JOIN(i_valclass, _clone)
   #endif
   #if !defined i_valtoraw && defined i_valraw
     #define i_valtoraw c_JOIN(i_valclass, _toraw)
@@ -277,9 +268,7 @@
   #error "Both i_valclone and i_valdrop must be defined, if any"
 #endif
 
-#if !defined i_valfrom && defined i_valclone && !defined i_valraw
-  #define i_valfrom i_valclone
-#elif !defined i_valfrom
+#if !defined i_valfrom
   #define i_valfrom c_default_clone
 #else
   #undef i_no_emplace

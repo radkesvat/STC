@@ -4,66 +4,89 @@
 cco_task_struct (worker) {
     worker_base base;
     int id;
-    int *count;
     cco_timer tm;
 };
 
-int worker(struct worker* co, cco_fiber* fb) {
-    cco_async (co) {
-        printf("Worker %d starting\n", co->id);
-        cco_await_timer(&co->tm, 1.0 + co->id / 8.0);
-        printf("Worker %d done: %f\n", co->id, cco_timer_elapsed(&co->tm));
+int worker(struct worker* o) {
+    cco_async (o) {
+        printf("Worker %d starting\n", o->id);
+        cco_yield;
+
+        cco_await_timer(&o->tm, 1.0 + o->id/8.0);
+
+        cco_drop:
+        printf("Worker %d done: %f\n", o->id, cco_timer_elapsed(&o->tm));
     }
 
-	*co->count -= 1;
-    c_free(co, c_sizeof *co); (void)fb;
+    c_free_n(o, 1);
     return 0;
 }
 
 
-cco_task_struct (something) {
-    something_base base;
+cco_task_struct (sleeper) {
+    sleeper_base base;
     cco_timer tm;
 };
 
-int something(struct something* co, cco_fiber* fb) {
-    cco_async (co) {
-        printf("something starting\n");
-        cco_await_timer(&co->tm, 3.0);
-        printf("something done: %f\n", cco_timer_elapsed(&co->tm));
+int sleeper(struct sleeper* o) {
+    cco_async (o) {
+        printf("Sleeper starting\n");
+        cco_await_timer(&o->tm, 3.0);
+
+        cco_drop:
+        printf("Sleeper done: %f\n", cco_timer_elapsed(&o->tm));
     }
 
-    c_free(co, c_sizeof *co); (void)fb;
+    c_free_n(o, 1);
     return 0;
 }
 
 
-cco_task_struct (ccomain) {
-    ccomain_base base;
-    int wgroup;
+cco_task_struct (everyone) {
+    everyone_base base;
+    struct sleeper* sleep;
+    cco_group wg;
 };
 
-int ccomain(struct ccomain* co, cco_fiber* fb) {
-    cco_async (co) {
-        struct something* thing = c_new(struct something, {{something}});
-        cco_spawn(thing, fb);
+int everyone(struct everyone* o) {
+    cco_async (o) {
+        o->sleep = c_new(struct sleeper, {{sleeper}});
+        cco_spawn(o->sleep);
+        cco_yield; // allow sleep-task to start
 
-        for (c_range32(i, 8)) {
-            co->wgroup += 1;
-            struct worker* work = c_new(struct worker, {.base={worker}, .id=i, .count=&co->wgroup});
-            cco_spawn(work, fb);
+        cco_reset_group(&o->wg);
+        for (c_range32(i, 8)) { // NB: local i, do not yield or await inside loop.
+            struct worker* work = c_new(struct worker, {.base={worker}, .id=i});
+            cco_launch(work, &o->wg);
         }
-        cco_await(co->wgroup == 0); // wait for all workers to finish
+        cco_yield;
+
+        puts("Here 1");
+        //cco_cancel(o->sleep);
+        //puts("sleep cancelled");
+        //cco_cancel(o); // => cco_throw(CCO_CANCEL);
+        puts("Here 2");
+
+        cco_drop:
+        puts("Await group");
+        cco_await_any(&o->wg); // await for any (one) launched worker to finish
+        puts("1 worker done.");
+        cco_await_n(&o->wg, 3); // await for 3 workers to finish
+        puts("3 more workers done.");
+        cco_await_cancel(&o->wg); // cancel and await for remaining workers to finish
+        //cco_cancel_group(&o->wg); // cancel
+        //cco_await_all(&o->wg); // await for remaining workers to finish
         puts("All workers done.");
     }
 
-    c_free(co, c_sizeof *co);
+    c_free_n(o, 1);
     return 0;
 }
 
 
-int main()
+int main(void)
 {
-    struct ccomain* go = c_new(struct ccomain, {{ccomain}});
+    struct everyone* go = c_new(struct everyone, {{everyone}});
     cco_run_task(go);
+    puts("Everyone done");
 }

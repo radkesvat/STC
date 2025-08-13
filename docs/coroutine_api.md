@@ -1,141 +1,199 @@
 # STC [Coroutines](../include/stc/coroutine.h)
 ![Coroutine](pics/coroutine.png)
 
-This is small and portable implementation of coroutines.
+This is a small, portable, ergonomic implementation of coroutines in C99.
 
-* Stackful or stackless typesafe coroutines.
-* Supports both asymmetric coroutine calls (structured concurrency) and symmetric transfer of control.
-* Good ergonomics and minimal boilerplate code.
-* Supports "throwing" errors, handled after the `cco_async` scopes during immediate unwinding of the call stack.
-* Recovery from errors mechanism.
-* Small memory usage and efficient context switching. No heap allocation required by default.
-* Coroutines may be cleaned up after the `cco_async` scope. Will also happen on errors and cancelation.
-Unhandled errors will exit program with an error message including the offendig throw's line number.
+* Stackless, fully typesafe coroutines.
+* Supports spawning of concurrent tasks using ***fibers/green threads***, managed by the internal scheduler.
+* Supports launching of concurrent tasks associated with a ***waitgroup***, and later await for them to finish.
+* Supports both ***asymmetric/structured concurrency*** and ***symmetric transfer*** of control between coroutines.
+* Strong error handling and cleanup support. Users may *throw* errors and handle/recover from them up the "call stack"
+(resume from the original suspension point).
+* Asynchronous coroutine destruction/cleanup supported as standard.
+* The coroutine frames/objects will be cleaned up at the `cco_drop:` label inside the `cco_async` scope.
+This will also happen on errors thrown and on coroutine cancellation.
+* Fibers are allocated on the heap and automatically freed by the scheduler. Coroutine frames are provided
+by the user, and can be either stack or heap allocated.
+* Unhandled errors will exit program with an error message including the offending throw's line number.
+* Tiny memory usage, about 100 bytes overhead per fiber, and 50 bytes per coroutine object/task.
 
-STC coroutines may behave stackless or stackful.
-- In stackless mode, the root coroutine object stores the call tree of coroutine objects (typically
-on the stack), which holds all variables used within their coroutine scopes. This has the advantages
-that they become extremely lightweight and therefore useful on severely memory constrained systems
-like microcontrollers with limited resources.
-- In stackful mode, the coroutine frames are allocated on the heap just before they await another
-coroutine. See examples.
+Because coroutines are stackless, a common usage is to let each coroutine frame store the coroutine
+frames to be called/awaited for, typically on the stack. The coroutine frame holds the local
+variables and input/output used within its coroutine scope. This has the advantage
+that coroutines become truely lightweight and may therefore be used in memory constrained / embedded systems.
 
+The coroutine frames may alternatively be allocated on the heap, e.g. individually allocated just before
+they are called/awaited for. In this case, each coroutine must free themselves between the `cco_async`
+scope end, and `return 0`.
 
 ## Methods and statements
 
-#### Coroutine basics
+#### Coroutine basics (both simplistic and tasks)
 ```c++
                 cco_async (Coroutine* co) { ... }                   // The coroutine scope.
-                cco_yield;                                          // Yield/suspend execution with CCO_YIELD returned.
-                cco_yield_v(value);                                 // Yield/suspend execution with value returned.
-                cco_yield_final;                                    // Yield final suspend, enter cleanup-state.
-                cco_yield_final_v(value);                           // Yield with a final value.
-                cco_await(bool condition);                          // Await for condition to be true else suspend with CCO_AWAIT.
-                cco_await_coroutine(coroutine(co));                 // Await for coroutine to finish else suspend with CCO_AWAIT.
-                cco_await_coroutine(coroutine(co), int awaitbits);  // Await for coroutine suspend value in (awaitbits | CCO_DONE).
-                cco_return;                                         // Exit `cco_async` scope and finalize coroutine.
-bool            cco_active(Coroutine* co);                          // Is coroutine active? (= not done).
-bool            cco_done(Coroutine* co);                            // Is coroutine done?
+
+                cco_yield_v(status);                                // Suspend execution with custom status returned.
+                cco_yield;                                          // Suspend execution => cco_yield_v(CCO_YIELD)
+                cco_suspend;                                        // Suspend execution => cco_yield_v(CCO_SUSPEND)
+                cco_await(bool condition);                          // Suspend with CCO_AWAIT status or continue if condition is true.
+                                                                    // Resumption takes place at the condition test, not after.
+                cco_drop:                                           // Label marks where cleanup of the task/coroutine frame happens.
+                cco_return;                                         // Jumps to the cco_drop: label for cleanup. If we already passed
+                                                                    // it, or it is absent, it just exits the cco_async scope.
+                cco_exit();                                         // Cancel current coroutine immediately (skip cco_drop: stage).
+
+bool            cco_is_active(Coroutine* co);                       // Is coroutine active/not done?.
+bool            cco_is_done(Coroutine* co);                         // Is coroutine done/not active?
 void            cco_reset_state(Coroutine* co);                     // Reset state to initial (for reuse).
-void            cco_stop(Coroutine* co);                            // Next resume of coroutine is after the `cco_async` block.
-                cco_run_coroutine(coroutine(co)) {};                // Run blocking until coroutine is finished.
+void            cco_stop(Coroutine* co);                            // Signals that coroutine will resume next at cco_drop: label.
 ```
-#### Tasks (coroutine function-objects) and fibers (green thread-like entity within a thread)
+
+#### Simplistic coroutines (non-Task types)
 ```c++
-                cco_task_struct(name) { <name>_base base; ... };    // A custom coroutine task struct; extends cco_task struct.
-void            cco_await_task(cco_task* task, cco_fiber* fb);      // Await for task to return CCO_DONE (asymmetric call).
-void            cco_await_task(cco_task* task, cco_fiber* fb, int awaitbits); // Await until task's suspend/return value
-                                                                              // to be in (awaitbits | CCO_DONE).
-void            cco_yield_to(cco_task* task, cco_fiber* fb);        // Yield to task (symmetric control transfer).
-void            cco_throw_error(int error, cco_fiber* fb);          // Throw an error and unwind call stack after the cco_async block.
-                                                                    // Error accessible as `fb->error` and `fb->error_line`.
-void            cco_recover_error(cco_fiber* fb);                   // Reset error, and jump to original resume point in current task.
-void            cco_resume_task(cco_task* task, cco_fiber* fb);     // Resume suspended task, return value in `fb->result`.
-cco_fiber*      cco_new_fiber(cco_task* task);                      // Create an initial fiber from a task.
-cco_fiber*      cco_new_fiber(cco_task* task, void* env);           // Create an initial fiber from a task and env (inputs or a future).
-cco_fiber*      cco_spawn(cco_task* task, cco_fiber* fb);           // Spawn a new fiber parallel to the given fiber.
-cco_fiber*      cco_spawn(cco_task* task, cco_fiber* fb, void* env);// Same, env is stored in fb, may be used as a future or anything.
-bool            cco_joined(const cco_fiber* fb);                    // True if there are no other parallel spawned fibers running.
+                cco_await_coroutine(corofunc(co));                  // Await for coroutine to finish, else suspend with CCO_AWAIT.
+                cco_await_coroutine(corofunc(co), int awaitbits);   // Await until coroutine resume status is in (awaitbits | CCO_DONE).
+void            cco_run_coroutine(corofunc(co)) {};                 // Run blocking until coroutine is finished.
+```
+
+#### Tasks (coroutine function-objects) and fibers (green thread-like entity within a system thread)
+```c++
+                cco_task_struct(name) { <name>_base base; ... };    // Define a custom coroutine task struct; extends cco_task struct.
+
+const struct
+int             cco_status();                                       // Get current return status from last cco_invoke() call.
+<Type>*         cco_env(<Type> *);                                  // Get awaited task environment pointer, casted to <Type>*.
+cco_error*      cco_err();                                          // Get error object created from cco_throw(error) call.
+                                                                    // Should be handled in a cco_drop: section.
+cco_fiber*      cco_fb(cco_task* task);                             // Get task's associated fiber.
+
+                cco_await_task(cco_task* task);                     // Await/call until task's resume status is CCO_DONE (=0).
+                cco_await_task(cco_task* task, int awaitbits);      // Await until task's resume status is in (awaitbits | CCO_DONE).
+
+void            cco_yield_to(cco_task* task);                       // Yield to task (symmetric transfer of control).
+int             cco_resume(cco_task* task);                         // Resume task until next suspension, returns status.
+
+                cco_throw(int error);                               // Throw an error. Will unwind call/await-task stack.
+                                                                    // Handling of error *is* required else abort().
+
+                cco_throw(CCO_CANCEL);                              // Throw a cancellation of the current task.
+                                                                    // It will silently unwind the await stack. Handling *not*
+                                                                    // required, but it may be recovered in a cco_drop: section.
+                cco_cancel(cco_task* task);                         // Cancel a spawned/launched task; If task runs in the current
+                                                                    // fiber it equals cco_throw(CCO_CANCEL) (jumps to cco_drop:).
+                // The following cancel functions does not cancel themselves/current task/fiber:
+void            cco_cancel_group(cco_group* wg);                    // Cancel all cco_launch()'ed tasks in wg.
+                                                                    // Passing NULL as arg will cancel all cco_spawn()'ed tasks.
+void            cco_cancel_all();                                   // Cancel all spawned and launched tasks.
+
+                cco_recover;                                        // Resume from the original suspend point in the current task,
+                                                                    // and clear error/cancellation status. Should be done
+                                                                    // from a cco_drop: section.
+
+void            cco_spawn(cco_task* task);                          // Lazily spawn a new concurrent task, detached.
+void            cco_spawn(cco_task* task, void* env);               // Same, env may be used as a "promise", or anything.
+void            cco_spawn(cco_task* task, void* env,
+                          cco_fiber** fb_ref);                      // Same, but it may be called from main/outside `cco_async`.
+bool            cco_joined();                                       // Check if all concurrent spawned tasks are joined.
+
+void            cco_reset_group(cco_group* wg);                     // Reset waitgroup.
+void            cco_launch(cco_task* task, cco_group* wg);          // Lazily spawn a new concurrent task within a waitgroup.
+void            cco_launch(cco_task* t, cco_group* wg, void* env);  // Same, env may be used as a "promise", or anything.
+
+                // If tasks were launched, all must be awaited for by using these awaiter functions:
+                cco_await_all(cco_group* wg);                       // Await for all remaining tasks in waitgroup to finish.
+                cco_await_any(cco_group* wg);                       // Await for any launched tasks in waitgroup to finish.
+                cco_await_n(cco_group* wg, int n);                  // Await for n launched tasks in waitgroup to finish.
+                                                                    // Negative n means await all minus n tasks.
+                cco_await_cancel(cco_group* wg);                    // Cancel remaining tasks/fibers in wg and await for them.
+                                                                    // Shorthand for cco_cancel_group() + cco_await_all().
 
                 cco_run_task(cco_task* task) {}                     // Run task blocking until it and spawned fibers are finished.
                 cco_run_task(cco_task* task, void *env) {}          // Run task blocking with env data
-                cco_run_task(it_fiber, cco_task* task, void *env) {} // Run task blocking. it_fiber is current fiber.
+                cco_run_task(fb_iter, cco_task* task, void *env) {} // Run task blocking. fb_iter reference the current fiber.
 
+cco_fiber*      cco_new_fiber(cco_task* task);                      // Create an initial fiber from a task.
+cco_fiber*      cco_new_fiber(cco_task* task, void* env);           // Create an initial fiber from a task and env (inputs or a future).
                 cco_run_fiber(cco_fiber** fiber_ref) {}             // Run fiber(s) blocking.
-                cco_run_fiber(it_fiber, cco_fiber* fiber) {}        // Run fiber(s) blocking, it_fiber is current fiber.
+                cco_run_fiber(fb_iter, cco_fiber* fiber) {}         // Run fiber(s) blocking. fb_iter reference the current fiber.
+
+void            cco_cancel_fiber(cco_fiber* fiber);                 // Signal that fiber will be cancelled.
 ```
 #### Timers and time functions
 ```c++
-                cco_start_timer(cco_timer* tm, double sec);         // Start timer with seconds duration.
-                cco_restart_timer(cco_timer* tm);                   // Restart timer with previous duration.
+void            cco_start_timer(cco_timer* tm, double sec);         // Start timer with seconds duration.
+void            cco_restart_timer(cco_timer* tm);                   // Restart timer with previous duration.
 bool            cco_timer_expired(cco_timer* tm);                   // Return true if timer is expired.
 double          cco_timer_elapsed(cco_timer* tm);                   // Return elapsed seconds.
 double          cco_timer_remaining(cco_timer* tm);                 // Return remaining seconds.
                 cco_await_timer(cco_timer* tm, double sec);         // Start timer with duration and await for it to expire.
 
-double          cco_time(void);                                     // Return seconds (with usec precision) since Epoch.
-                cco_sleep(double sec);                              // Sleep for seconds (msec or usec precision).
+double          cco_time(void);                                     // Return seconds since 1970-01-01_00:00 UTC (usec precision).
+void            cco_sleep(double sec);                              // Sleep for seconds (msec or usec precision).
 
 ```
 #### Semaphores
 ```c++
 cco_semaphore   cco_make_semaphore(long value);                     // Create semaphore
-                cco_set_semaphore(cco_semaphore* sem, long value);  // Set initial semaphore value
-                cco_acquire_semaphore(cco_semaphore* sem);          // if (count > 0) count -= 1
-                cco_release_semaphore(cco_semaphore* sem);          // "Signal" the semaphore (count += 1)
+void            cco_set_semaphore(cco_semaphore* sem, long value);  // Set initial semaphore value
+void            cco_acquire_semaphore(cco_semaphore* sem);          // if (count > 0) count -= 1
+void            cco_release_semaphore(cco_semaphore* sem);          // "Signal" the semaphore (count += 1)
                 cco_await_semaphore(cco_semaphore* sem);            // Await for the semaphore count > 0, then count -= 1
 ```
-#### Interoperability with iterators and filters
+#### Interoperability with fb_iterators and filters
 ```c++
-                // Container iteration within coroutines
-                for (cco_each(iter_name, CntType, cnt)) ...;          // Use an existing iterator (stored in coroutine object)
-                for (cco_each_reverse(iter_name, CntType, cnt)) ...;  // Iterate in reverse order
+                // Container fb_iteration within coroutines
+                for (cco_each(fb_iter_name, CntType, cnt)) ...;          // Use an existing fb_iterator (stored in coroutine object)
+                for (cco_each_reverse(fb_iter_name, CntType, cnt)) ...;  // Iterate in reverse order
 
-                // c_filter() interoperability with coroutine iterators
-                cco_flt_take(int num);                              // Use instead of *c_flt_take(num)* to ensure cleanup
-                cco_flt_takewhile(bool predicate);                  // Use instead of *c_flt_takewhile(pred)* to ensure cleanup
+                // c_filter() interoperability with coroutine fb_iterators
+bool            cco_flt_take(int num);                              // Use instead of *c_flt_take(num)* to ensure cleanup
+bool            cco_flt_takewhile(bool predicate);                  // Use instead of *c_flt_takewhile(pred)* to ensure cleanup
 ```
 
 ## Types
 | Type name         | Type definition / usage                             | Used to represent... |
 |:------------------|:----------------------------------------------------|:---------------------|
-|`cco_result`       | **enum** `CCO_DONE`, `CCO_AWAIT`, `CCO_YIELD` | Default set of return values from coroutines |
-|`cco_task`         | Base function-object coroutine type                 |                      |
-|`cco_timer`        | Timer type                                          |                      |
-|`cco_semaphore`    | Semaphore type                                      |                      |
-|`cco_taskrunner`   | Coroutine | Executor coroutine which handles asymmetric and<br> symmetric coroutine control flows, |
-|`cco_fiber`        | Struct type | Represent a thread-like entity within a thread |
+|`cco_status`       | **enum** `CCO_DONE`, `CCO_AWAIT`, `CCO_SUSPEND`, `CCO_YIELD` | Default set of return status from coroutines |
+|`struct cco_error` | `struct { int32_t code, line; const char* file; }`    | Error object for exceptions |
+|`cco_task`         | Enclosure/function object                           | Basic coroutine frame type |
+|`cco_timer`        | Struct type                                         | Delay timer               |
+|`cco_semaphore`    | Struct type                                         | Synchronization primitive |
+|`cco_fiber`        | `struct { int status; }`                                         | Represent a thread-like entity within a thread |
 
 ## Rules
-1. Avoid declaring local variables within a `cco_async` scope. They are only alive until next `cco_yield..`
-or `cco_await..` suspension point. Normally place them in the coroutine struct. Be particularly careful with
+1. All cco-features must be called/placed in the ***cco_async*** scope.
+2. Avoid declaring local variables within a ***cco_async*** scope. They are only alive until next ***cco_suspend***,
+***cco_yield..***, or ***cco_await..***. Normally place them in the coroutine struct. Be particularly careful with
 control variables in loops.
-2. Do not call ***cco_yield\**** or ***cco_await\**** inside a `switch` statement within a
-`cco_async` scope. In general, use `if-else-if` to avoid this trap.
-3. Resuming a coroutine after it has returned CCO_DONE / 0 is undefined behaviour.
-4. There may only be one `cco_async` scope per coroutine.
+3. Do not call ***cco_suspend***, ***cco_yield..*** or ***cco_await..*** inside a `switch` statement. Use `if-else-if` in those cases.
+4. Never use regular `return` inside ***cco_async*** scope, always use ***cco_return***.
+5. Resuming a coroutine after it has returned 0 (CCO_DONE) is undefined behaviour ***if*** there is additional
+code between the ***cco_async*** scope and `return 0`.
+6. There may only be one ***cco_async*** scope per coroutine.
 
 ## Implementation and examples
-A regular coroutine may have any signature, however this implementation has specific support for
-coroutines which returns `int`, indicating CCO_DONE, CCO_AWAIT, CCO_YIELD, or a custom value.
-It should take a struct pointer as one of the parameter which must contains a state-state member named `state`.
+A plain coroutine may have any signature, however this implementation has specific support for
+coroutines which returns `int`, indicating CCO_DONE, CCO_AWAIT, CCO_SUSPEND, CCO_YIELD, or a custom int value.
+It also require a struct pointer as one of the parameters, which must contains a member of type ***cco_base*** named `base`.
 The coroutine struct should normally store all *local* variables to be used within the coroutine
-(technically those which lifetime crosses a `cco_yield..` or a `cco_await..` statement), along with
-*input* and *output* data for the coroutine.
+(technically those where its usage crosses over a ***cco_yield..***, ***cco_await..*** or a ***cco_suspend***
+statement), along with *input* and *output* data/parameters for the coroutine.
 
 Both asymmetric and symmetric coroutine control flow transfer are supported when using ***tasks***
-(closures/functors), and they may be combined.
+(closures/functors), and they may be combined. Be aware of that cleanup (if needed) is harder to ensure
+for symmetric transfer of control (***cco_yield_to***), because there is no automatic transfer back to
+the "caller"/*awaiter* when it is finished, like it is in the asymmetric case (***cco_await_task***).
 
 This implementation is not limited to support only a certain set of coroutine types,
 like generators. They operate like stackful coroutines, i.e. tasks can efficiently yield
-or await from a deeply nested coroutine call by utilizing extended `cco_task` structs described below.
+or await within deeply nested coroutines "calls".
 
 ----
 ### Generators
 
 Generator are among the simplest types of coroutines and is easy to write:
 
-[ [Run this code](https://godbolt.org/z/xMf3d44Gz) ]
+[ [Run this code](https://godbolt.org/z/n5fGEcjYj) ]
 ```c++
 #include <stdio.h>
 #include <stc/coroutine.h>
@@ -177,7 +235,7 @@ Notice that `Gen` now becomes the "container", while `Gen_iter` is the coroutine
 <details>
 <summary>Iterable generator coroutine implementation</summary>
 
-[ [Run this code](https://godbolt.org/z/bbd8oGYxG) ]
+[ [Run this code](https://godbolt.org/z/fhh9b95Wh) ]
 ```c++
 #include <stdio.h>
 #include <stc/coroutine.h>
@@ -198,6 +256,7 @@ int Gen_next(Gen_iter* it) {
         for (*it->ref = it->g->start; *it->ref < it->g->end; ++*it->ref)
             cco_yield;
     }
+
     it->ref = NULL; // stop
     return 0;
 }
@@ -223,14 +282,14 @@ int main(void) {
 ### Actor models of concurrency in video games and simulations
 A common usage of coroutines is long-running concurrent tasks, often found in video games. An example of this is the
 [Dining philosopher's problem](https://en.wikipedia.org/wiki/Dining_philosophers_problem). The following
-implementation uses `cco_await` and `cco_yield`. It avoids deadlocks by awaiting for both forks to be
+implementation uses `cco_await` and `cco_suspend`. It avoids deadlocks by awaiting for both forks to be
 available before aquiring them. It also avoids starvation by increasing both neighbor's hunger when a philosopher
 starts eating (because they must be waiting).
 
 <details>
 <summary>The "Dining philosophers" C implementation</summary>
 
-[ [Run this code](https://godbolt.org/z/EK6zs6vbz) ]
+[ [Run this code](https://godbolt.org/z/n5Px511x5) ]
 ```c++
 #include <stdio.h>
 #include <time.h>
@@ -238,100 +297,113 @@ starts eating (because they must be waiting).
 #include <stc/coroutine.h>
 
 enum {num_philosophers = 5};
-enum PhMode {ph_thinking, ph_hungry, ph_eating};
+enum PhMode {ph_THINKING, ph_HUNGRY, ph_EATING};
 
-// Philosopher coroutine
-struct Philosopher {
+// Philosopher coroutine: use task coroutine
+cco_task_struct (Philosopher) {
+    Philosopher_base base; // required
     int id;
     cco_timer tm;
     enum PhMode mode;
     int hunger;
     struct Philosopher* left;
     struct Philosopher* right;
-    cco_base base; // required
 };
 
-int Philosopher(struct Philosopher* self) {
-    double duration;
-    cco_async (self) {
+int Philosopher(struct Philosopher* o) {
+    cco_async (o) {
         while (1) {
-            duration = 1.0 + crand64_real()*2.0;
-            printf("Philosopher %d is thinking for %.0f minutes...\n", self->id, duration*10);
-            self->hunger = 0;
-            self->mode = ph_thinking;
-            cco_await_timer(&self->tm, duration);
+            double duration = 1.0 + crand64_real()*2.0;
+            printf("Philosopher %d is thinking for %.0f minutes...\n", o->id, duration*10);
+            o->hunger = 0;
+            o->mode = ph_THINKING;
+            cco_await_timer(&o->tm, duration);
 
-            printf("Philosopher %d is hungry...\n", self->id);
-            self->mode = ph_hungry;
-            cco_await(self->hunger >= self->left->hunger &&
-                      self->hunger >= self->right->hunger);
-            self->left->hunger++; // don't starve the neighbours
-            self->right->hunger++;
+            printf("Philosopher %d is hungry...\n", o->id);
+            o->mode = ph_HUNGRY;
+            cco_await(o->hunger >= o->left->hunger &&
+                      o->hunger >= o->right->hunger);
+            o->left->hunger += (o->left->mode == ph_HUNGRY); // don't starve the neighbours
+            o->right->hunger += (o->right->mode == ph_HUNGRY);
+            o->hunger = INT32_MAX;
+            o->mode = ph_EATING;
 
             duration = 0.5 + crand64_real();
-            printf("Philosopher %d is eating for %.0f minutes...\n", self->id, duration*10);
-            self->hunger = INT32_MAX;
-            self->mode = ph_eating;
-            cco_await_timer(&self->tm, duration);
+            printf("Philosopher %d is eating for %.0f minutes...\n", o->id, duration*10);
+            cco_await_timer(&o->tm, duration);
         }
+        cco_drop:
+        printf("Philosopher %d done\n", o->id);
     }
-    printf("Philosopher %d done\n", self->id);
+
     return 0;
 }
 
 // Dining coroutine
-struct Dining {
+cco_task_struct (Dining) {
+    Dining_base base; // required
+    float duration;
     struct Philosopher philos[num_philosophers];
-    cco_base base; // required
+    int i;
+    cco_timer tm;
+    cco_group wg;
 };
 
-int Dining(struct Dining* self) {
-    cco_async (self) {
+int Dining(struct Dining* o) {
+    cco_async (o) {
         for (int i = 0; i < num_philosophers; ++i) {
-            self->philos[i] = (struct Philosopher){
+            o->philos[i] = (struct Philosopher){
+                .base = {Philosopher},
                 .id = i + 1,
-                .left = &self->philos[(i - 1 + num_philosophers) % num_philosophers],
-                .right = &self->philos[(i + 1) % num_philosophers],
+                .left = &o->philos[(i - 1 + num_philosophers) % num_philosophers],
+                .right = &o->philos[(i + 1) % num_philosophers],
             };
+            cco_launch(&o->philos[i], &o->wg);
         }
+        cco_await_timer(&o->tm, o->duration);
 
-        while (1) {
-            // NB! local i OK here as it does not cross yield/await.
-            for (int i = 0; i < num_philosophers; ++i) {
-                Philosopher(&self->philos[i]); // resume until next yield
-            }
-            cco_yield; // suspend, return control back to caller who
-                       // can do other tasks before resuming dining.
-        }
+        cco_drop:
+        cco_await_cancel(&o->wg);
+        puts("Dining done");
     }
-
-    // cleanup: stop the philosphers
-    for (int i = 0; i < num_philosophers; ++i) {
-        cco_stop(&self->philos[i]);
-        Philosopher(&self->philos[i]); // execute philos cleanup.
-    }
-    puts("Dining done");
     return 0;
 }
 
 int main(void)
 {
-    struct Dining dining = {0};
-    cco_timer tm = cco_make_timer(5.0);
-    crand64_seed((uint64_t)time(NULL));
+    struct Dining dining = {.base={Dining}, .duration=5.0f, .wg = {0}};
 
-    cco_run_coroutine(Dining(&dining)) {
-        if (cco_timer_expired(&tm))
-            cco_stop(&dining);
-        cco_sleep(0.001); // do other things
-    }
+    crand64_seed((uint64_t)time(NULL));
+    cco_run_task(&dining);
 }
+
 ```
 </details>
 
 ----
 ### Tasks
-A task is a coroutine functor/enclosure. The base task type `cco_task`, contains a typesafe function pointer.
+A task is a coroutine functor/enclosure. Users must define a custom task type, which *extends* the basic ***cco_task***
+in a typesafe manner:
+```c++
+cco_task_struct (MyTask) {
+    MyTask_base base;
+    ... // other task members
+};
+```
+```c++
+// a useful convention is to use same name for the coroutine function as the struct task:
+int MyTask(struct MyTask* o) {
+    cco_async (o) {
+       ...
+    }
+    return 0;
+}
+
+int main(void) {
+    struct MyTask task = {{MyTask}}; // create the task on the stack.
+    cco_run_task(&task);
+}
+```
 
 #### Error handling with tasks
 Tasks allows for scheduling coroutines and more efficient deep nesting of coroutine calls/awaits.
@@ -342,12 +414,12 @@ and errors may be handled and recoveded higher up in the call tree in a simple, 
 <summary>Implementation of nested awaiting coroutines with error handling</summary>
 
 The following example shows a task `start` which awaits `TaskA`, => awaits `TaskB`, => awaits `TaskC`. `TaskC` throws
-an error, which causes unwinding of the call stack. The error is finally handled after `TaskA`'s `cco_async` scope
-and recovered using `cco_recover_error()`. This call will resume control back to the original suspension point in the
+an error, which causes unwinding of the call stack. The error is finally handled in `TaskA`'s `cco_async` scope
+and recovered using `cco_recover`. This call will resume control back to the original suspension point in the
 current task. Because the "call-tree" is fixed, the coroutine frames to be called may be pre-allocated on the stack,
 which is very fast.
 
-[ [Run this code](https://godbolt.org/z/z1WWPhsan) ]
+[ [Run this code](https://godbolt.org/z/Yf99EKGje) ]
 <!--{%raw%}-->
 ```c++
 #include <stdio.h>
@@ -363,61 +435,67 @@ typedef struct {
     struct TaskC C;
 } Subtasks;
 
-int TaskC(struct TaskC* self, cco_fiber* fb) {
-    cco_async (self) {
-        printf("TaskC start: {%g, %g}\n", self->x, self->y);
+int TaskC(struct TaskC* o) {
+    cco_async (o) {
+        printf("TaskC start: {%g, %g}\n", o->x, o->y);
 
         // assume there is an error...
-        cco_throw_error(99, fb);
+        cco_throw(99);
 
         puts("TaskC work");
         cco_yield;
         puts("TaskC more work");
-    }
 
-    if (fb->error) {
-        puts("TaskC has error, ignored");
+        cco_drop:
+        puts("TaskC done");
     }
-    puts("TaskC done");
     return 0;
 }
 
-int TaskB(struct TaskB* self, cco_fiber* fb) {
-    cco_async (self) {
-        printf("TaskB start: %g\n", self->d);
-        Subtasks* sub = fb->env;
-        cco_await_task(&sub->C, fb);
+int TaskB(struct TaskB* o) {
+    cco_async (o) {
+        printf("TaskB start: %g\n", o->d);
+
+        Subtasks* sub = cco_env(Subtasks*);
+        cco_await_task(&sub->C);
         puts("TaskB work");
-    }
 
-    puts("TaskB done");
+        cco_drop:
+        puts("TaskB done");
+    }
     return 0;
 }
 
-int TaskA(struct TaskA* self, cco_fiber* fb) {
-    cco_async (self) {
-        printf("TaskA start: %d\n", self->a);
-        Subtasks* sub = fb->env;
-        cco_await_task(&sub->B, fb);
+int TaskA(struct TaskA* o) {
+    cco_async (o) {
+        printf("TaskA start: %d\n", o->a);
+
+        Subtasks* sub = cco_env(Subtasks*);
+        cco_await_task(&sub->B);
+
         puts("TaskA work");
-    }
 
-    if (fb->error == 99) {
-        // if error not handled, will cause 'unhandled error'...
-        printf("TaskA recovered error '99' thrown on line %d\n", fb->error_line);
-        cco_recover_error(fb);
+        cco_drop:
+        if (cco_err()->code == 99) {
+            // if error not handled, will cause 'unhandled error'...
+            printf("TaskA recovered error '99' thrown on line %d\n", cco_err()->line);
+            cco_recover;
+        }
+        puts("TaskA done");
     }
-    puts("TaskA done");
     return 0;
 }
 
-int start(cco_task* self, cco_fiber* fb) {
-    cco_async (self) {
+int start(cco_task* o) {
+    cco_async (o) {
         puts("start");
-        Subtasks* sub = fb->env;
-        cco_await_task(&sub->A, fb);
+
+        Subtasks* sub = cco_env(Subtasks*);
+        cco_await_task(&sub->A);
+
+        cco_drop:
+        puts("done");
     }
-    puts("done");
     return 0;
 }
 
@@ -438,18 +516,18 @@ int main(void)
 <!--{%endraw%}-->
 </details>
 
-#### Stackful coroutines allocated on the heap
+#### Coroutines frames allocated on the heap
 
 Sometimes the call-tree is dynamic or more complex, then we can dynamically allocate the coroutine frames before
 they are awaited. This is somewhat more general and simpler, but requires heap allocation. Note that the coroutine
-frames are now freed at the end of the coroutine functions (after any cleanup after cco_async {}). Example is based on
+frames are now freed at the end of the coroutine functions, i.e. after cco_async {} scope. Example is based on
 the previous, but also shows how to use the env field in `cco_fiber` to return a value from the coroutine
 call/await:
 
 <details>
-<summary>Implementation of stackful coroutines</summary>
+<summary>Implementation of coroutine objects on the heap</summary>
 
-[ [Run this code](https://godbolt.org/z/TbWYsbaaq) ]
+[ [Run this code](https://godbolt.org/z/GMocv3P4d) ]
 <!--{%raw%}-->
 ```c++
 #include <stdio.h>
@@ -461,65 +539,77 @@ cco_task_struct (TaskC) { TaskC_base base; float x, y; };
 
 typedef struct { double value; int error; } Result;
 
-int TaskC(struct TaskC* self, cco_fiber* fb) {
-    cco_async (self) {
-        printf("TaskC start: {%g, %g}\n", self->x, self->y);
+int TaskC(struct TaskC* o) {
+    cco_async (o) {
+        printf("TaskC start: {%g, %g}\n", o->x, o->y);
 
         // assume there is an error...
-        cco_throw_error(99, fb);
+        cco_throw(99);
 
         puts("TaskC work");
         cco_yield;
+
         puts("TaskC more work");
         // initial return value
-        ((Result *)fb->env)->value = self->x * self->y;
+        cco_env(Result *)->value = o->x * o->y;
+
+        cco_drop:
+        puts("TaskC done");
     }
 
-    puts("TaskC done");
-    free(self);
+    c_free_n(o, 1);
     return 0;
 }
 
-int TaskB(struct TaskB* self, cco_fiber* fb) {
-    cco_async (self) {
-        printf("TaskB start: %g\n", self->d);
-        cco_await_task(cco_new_task(TaskC, 1.2f, 3.4f), fb);
+int TaskB(struct TaskB* o) {
+    cco_async (o) {
+        printf("TaskB start: %g\n", o->d);
+        cco_await_task(c_new(struct TaskC, {{TaskC}, 1.2f, 3.4f}));
+
         puts("TaskB work");
-        ((Result *)fb->env)->value += self->d;
+        cco_env(Result *)->value += o->d;
+
+        cco_drop:
+        puts("TaskB done");
     }
 
-    puts("TaskB done");
-    free(self);
+    c_free_n(o, 1);
     return 0;
 }
 
-int TaskA(struct TaskA* self, cco_fiber* fb) {
-    cco_async (self) {
-        printf("TaskA start: %d\n", self->a);
-        cco_await_task(cco_new_task(TaskB, 3.1415), fb);
+int TaskA(struct TaskA* o) {
+    cco_async (o) {
+        printf("TaskA start: %d\n", o->a);
+        cco_await_task(c_new(struct TaskB, {{TaskB}, 3.1415}));
+
         puts("TaskA work");
-        ((Result *)fb->env)->value += self->a; // final return value;
+        cco_env(Result *)->value += o->a; // final return value;
+
+        cco_drop:
+        if (cco_err()->code == 99) {
+            // if error not handled, will cause 'unhandled error'...
+            printf("TaskA recovered error '99' thrown on line %d\n", cco_err()->line);
+
+            cco_env(Result *)->error = cco_err()->code; // set error in output
+            cco_recover; // reset error to 0 and proceed after await TaskB call.
+        }
+        puts("TaskA done");
     }
 
-    if (fb->error == 99) {
-        // if error not handled, will cause 'unhandled error'...
-        printf("TaskA recovered error '99' thrown on line %d\n", fb->error_line);
-        ((Result *)fb->env)->error = fb->error; // set error in output
-        cco_recover_error(fb); // reset error to 0 and jump to after the await call.
-    }
-    puts("TaskA done");
-    free(self);
+    c_free_n(o, 1);
     return 0;
 }
 
-int start(cco_task* self, cco_fiber* fb) {
-    cco_async (self) {
+int start(cco_task* o) {
+    cco_async (o) {
         puts("start");
-        cco_await_task(cco_new_task(TaskA, 42), fb);
+        cco_await_task(c_new(struct TaskA, {{TaskA}, 42}));
+
+        cco_drop:
+        puts("done");
     }
 
-    puts("done");
-    free(self);
+    c_free_n(o, 1);
     return 0;
 }
 
@@ -542,7 +632,7 @@ int main(void)
 ### Producer-consumer pattern (symmetric coroutines) tasks
 Tasks are executed using an *executor*, which is easy to do via the ***cco_run_task()*** macro.
 Coroutines awaits (or "calls") other coroutines with ***cco_await_task()***, in which case the awaited coroutine will give
-control back to the caller whenever it finishes or reaches a `cco_yield` or another `cco_await*` suspension point in the
+control back to the caller whenever it finishes or reaches a `cco_suspend` or another `cco_await*` suspension point in the
 code. This is knows as asymmetric calls.
 
 However, coroutines may also transfer control directly to another coroutine using ***cco_yield_to()***.
@@ -553,7 +643,7 @@ the following example:
 <details>
 <summary>Producer-consumer coroutine implementation</summary>
 
-[ [Run this code](https://godbolt.org/z/faxr8dz5E) ]
+[ [Run this code](https://godbolt.org/z/7Tfa7WP7s) ]
 ```c++
 #include <time.h>
 #include <stdio.h>
@@ -576,52 +666,57 @@ cco_task_struct (consume) {
 };
 
 
-int produce(struct produce* self, cco_fiber* fb) {
-    cco_async (self) {
+int produce(struct produce* o) {
+    cco_async (o) {
         while (1) {
-            if (self->serial > self->total) {
-                if (Inventory_is_empty(&self->inventory))
+            if (o->serial > o->total) {
+                if (Inventory_is_empty(&o->inventory))
                     cco_return; // cleanup and finish
             }
-            else if (Inventory_size(&self->inventory) < self->limit) {
-                for (c_range(self->batch))
-                    Inventory_push(&self->inventory, ++self->serial);
+            else if (Inventory_size(&o->inventory) < o->limit) {
+                for (c_range(o->batch))
+                    Inventory_push(&o->inventory, ++o->serial);
 
                 printf("produced %d items, Inventory has now %d items:\n",
-                       self->batch, (int)Inventory_size(&self->inventory));
+                       o->batch, (int)Inventory_size(&o->inventory));
 
-                for (c_each(i, Inventory, self->inventory))
+                for (c_each(i, Inventory, o->inventory))
                     printf(" %2d", *i.ref);
                 puts("");
             }
 
-            cco_yield_to(self->consumer, fb); // symmetric transfer
+            cco_yield_to(o->consumer); // symmetric transfer
         }
-    }
 
-    cco_cancel_task(self->consumer, fb);
-    Inventory_drop(&self->inventory);
-    puts("cleanup producer");
+        cco_drop:
+        cco_stop(o->consumer);
+        Inventory_drop(&o->inventory);
+        puts("done producer");
+    }
     return 0;
 }
 
-int consume(struct consume* self, cco_fiber* fb) {
-    cco_async (self) {
+int consume(struct consume* o) {
+    cco_async (o) {
         int n, sz;
         while (1) {
             n = rand() % 10;
-            sz = (int)Inventory_size(&self->producer->inventory);
+            sz = (int)Inventory_size(&o->producer->inventory);
             if (n > sz) n = sz;
 
             for (c_range(n))
-                Inventory_pop(&self->producer->inventory);
+                Inventory_pop(&o->producer->inventory);
             printf("consumed %d items\n", n);
 
-            cco_yield_to(self->producer, fb); // symmetric transfer
+            cco_yield_to(o->producer); // symmetric transfer
         }
+
+        cco_drop:
+		puts("drop consumer");
+		cco_yield; // demo async destruction.
+        puts("done consumer");
     }
 
-    puts("done consumer");
     return 0;
 }
 
@@ -663,14 +758,14 @@ the scope in that it was created.
 <details>
 <summary>Scheduled coroutines implementation</summary>
 
-[ [Run this code](https://godbolt.org/z/71GqPYn3e) ]
+[ [Run this code](https://godbolt.org/z/rWYoY8azo) ]
 ```c++
 // Based on https://www.youtube.com/watch?v=8sEe-4tig_A
 #include <stdio.h>
 #include <stc/coroutine.h>
 
 #define T Tasks, cco_task*, (c_no_clone)
-#define i_keydrop(p) free(*p) // { puts("free task"); free(*p); }
+#define i_keydrop(p) c_free_n(*p, 1) // { puts("free task"); c_free_n(*p, 1); }
 #include <stc/queue.h>
 
 cco_task_struct (Scheduler) {
@@ -688,56 +783,62 @@ cco_task_struct (TaskX) {
     char id;
 };
 
-int scheduler(struct Scheduler* self, cco_fiber* fb) {
-    cco_async (self) {
-        while (!Tasks_is_empty(&self->tasks)) {
-            self->_pulled = Tasks_pull(&self->tasks);
+int scheduler(struct Scheduler* o) {
+    cco_async (o) {
+        while (!Tasks_is_empty(&o->tasks)) {
+            o->_pulled = Tasks_pull(&o->tasks);
 
-            cco_await_task(self->_pulled, fb, CCO_YIELD | CCO_DONE);
+            cco_await_task(o->_pulled, CCO_YIELD | CCO_DONE);
 
-            if (fb->result == CCO_YIELD) {
-                Tasks_push(&self->tasks, self->_pulled);
+            if (cco_status() == CCO_YIELD) {
+                Tasks_push(&o->tasks, o->_pulled);
             } else { // CCO_DONE
-                Tasks_value_drop(&self->tasks, &self->_pulled);
+                Tasks_value_drop(&o->tasks, &o->_pulled);
             }
         }
-    }
 
-    Tasks_drop(&self->tasks);
-    puts("Task queue dropped");
+        cco_drop:
+        Tasks_drop(&o->tasks);
+        puts("Task queue dropped");
+    }
     return 0;
 }
 
-static int taskX(struct TaskX* self, cco_fiber* fb) {
-    (void)fb;
-    cco_async (self) {
-        printf("Hello from task %c\n", self->id);
+static int taskX(struct TaskX* o) {
+    cco_async (o) {
+        printf("Hello from task %c\n", o->id);
         cco_yield;
-        printf("%c is back doing work\n", self->id);
+        printf("%c is back doing work\n", o->id);
         cco_yield;
-        printf("%c is back doing more work\n", self->id);
+        printf("%c is back doing more work\n", o->id);
         cco_yield;
+
+        cco_drop:
+        printf("%c is done\n", o->id);
     }
 
-    printf("%c is done\n", self->id);
     return 0;
 }
 
-static int TaskA(struct TaskA* self, cco_fiber* fb) {
-    cco_async (self) {
+static int TaskA(struct TaskA* o) {
+    cco_async (o) {
         puts("Hello from task A");
         cco_yield;
+
         puts("A is back doing work");
         cco_yield;
+
         puts("A adds task C");
-        Tasks *_tasks = fb->env; // local var only alive until cco_yield.
+        Tasks *_tasks = cco_env(Tasks*); // local var only alive until cco_suspend.
         Tasks_push(_tasks, cco_cast_task(c_new(struct TaskX, {.base={taskX}, .id='C'})));
         cco_yield;
+
         puts("A is back doing more work");
         cco_yield;
-    }
 
-    puts("A is done");
+        cco_drop:
+        puts("A is done");
+    }
     return 0;
 }
 
@@ -754,7 +855,7 @@ int main(void) {
     cco_run_task(schedule, &schedule->tasks);
 
     // schedule is now cleaned up/destructed, free heap mem.
-    free(schedule);
+    c_free_n(schedule, 1);
 }
 ```
 

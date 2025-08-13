@@ -14,26 +14,32 @@ cco_task_struct (file_read) {
 };
 
 
-int file_read(struct file_read* co, cco_fiber* fb)
+int file_read(struct file_read* o)
 {
-    cco_async (co) {
-        (void)fb;
-        co->fp = fopen(co->path, "r");
-        co->line = cstr_init();
+    cco_async (o) {
+        o->fp = fopen(o->path, "r");
+        if (!o->fp)
+            goto fail;
+        o->line = cstr_init();
 
         while (true) {
             // emulate async io: await 1ms per line
-            cco_await_timer(&co->tm, 0.001);
+            cco_await_timer(&o->tm, 0.001);
 
-            if (!cstr_getline(&co->line, co->fp))
+            if (!cstr_getline(&o->line, o->fp))
                 break;
             cco_yield;
         }
-    }
 
-    fclose(co->fp);
-    cstr_drop(&co->line);
-    puts("done file_read");
+        cco_drop:
+        fclose(o->fp);
+        cstr_drop(&o->line);
+        puts("done file_read");
+        break;
+
+        fail:
+        printf("error: couldn't open file '%s'.\n", o->path);
+    }
     return 0;
 }
 
@@ -46,23 +52,24 @@ cco_task_struct (count_line) {
 };
 
 
-int count_line(struct count_line* co, cco_fiber* fb)
+int count_line(struct count_line* o)
 {
-    cco_async (co) {
-        co->reader.base.func = file_read;
-        co->reader.path = cstr_str(&co->path);
+    cco_async (o) {
+        o->reader.base.func = file_read;
+        o->reader.path = cstr_str(&o->path);
 
         while (true) {
             // await for next CCO_YIELD (or CCO_DONE) in file_read()
-            cco_await_task(&co->reader, fb, CCO_YIELD);
-            if (fb->result == CCO_DONE) break;
-            co->lineCount += 1;
+            cco_await_task(&o->reader, CCO_YIELD);
+            if (cco_status() == CCO_DONE) break;
+            o->lineCount += 1;
             cco_yield;
         }
-    }
 
-    cstr_drop(&co->path);
-    puts("done count_line");
+        cco_drop:
+        cstr_drop(&o->path);
+        puts("done count_line");
+    }
     return 0;
 }
 
