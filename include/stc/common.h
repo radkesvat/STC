@@ -95,16 +95,18 @@
     #define c_make_array2d(T, N, ...) (_c_Array<T, sizeof((T[][N])__VA_ARGS__)/sizeof(T[N]), N>{__VA_ARGS__}.data)
 #endif
 
-#ifdef STC_ALLOCATOR
-    #define c_malloc c_JOIN(STC_ALLOCATOR, _malloc)
-    #define c_calloc c_JOIN(STC_ALLOCATOR, _calloc)
-    #define c_realloc c_JOIN(STC_ALLOCATOR, _realloc)
-    #define c_free c_JOIN(STC_ALLOCATOR, _free)
-#else
-    #define c_malloc(sz) malloc(c_i2u_cast(sz))
-    #define c_calloc(n, sz) calloc(c_i2u_cast(n), c_i2u_cast(sz))
-    #define c_realloc(ptr, old_sz, sz) realloc(ptr, c_i2u_cast(1 ? (sz) : (old_sz)))
-    #define c_free(ptr, sz) ((void)(sz), free(ptr))
+#ifndef c_malloc
+    #ifdef STC_ALLOCATOR
+        #define c_malloc c_JOIN(STC_ALLOCATOR, _malloc)
+        #define c_calloc c_JOIN(STC_ALLOCATOR, _calloc)
+        #define c_realloc c_JOIN(STC_ALLOCATOR, _realloc)
+        #define c_free c_JOIN(STC_ALLOCATOR, _free)
+    #else
+        #define c_malloc(sz) malloc(c_i2u_cast(sz))
+        #define c_calloc(n, sz) calloc(c_i2u_cast(n), c_i2u_cast(sz))
+        #define c_realloc(ptr, old_sz, sz) realloc(ptr, c_i2u_cast(1 ? (sz) : (old_sz)))
+        #define c_free(ptr, sz) ((void)(sz), free(ptr))
+    #endif
 #endif
 
 #define c_new_n(T, n) ((T*)c_malloc((n)*c_sizeof(T)))
